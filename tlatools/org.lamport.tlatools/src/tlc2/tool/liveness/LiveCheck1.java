@@ -178,6 +178,9 @@ public class LiveCheck1 implements ILiveCheck {
 			for (int i = 0; i < srcNodes.size(); i++) {
 				BEGraphNode srcNode = (BEGraphNode) srcNodes.elementAt(i);
 				TBGraphNode tnode = srcNode.getTNode(os.getTableau());
+				if (!tnode.isConsistent(srcState, srcState, myTool)) {
+					continue; // step violates tnode's action-level atoms
+				}
 				for (int j = 0; j < tnode.nextSize(); j++) {
 					TBGraphNode tnode1 = tnode.nextAt(j);
 					long destFP = FP64.Extend(srcFP, tnode1.getIndex());
@@ -196,6 +199,9 @@ public class LiveCheck1 implements ILiveCheck {
 				for (int j = 0; j < srcNodes.size(); j++) {
 					BEGraphNode srcNode = (BEGraphNode) srcNodes.elementAt(j);
 					TBGraphNode tnode = srcNode.getTNode(os.getTableau());
+					if (!tnode.isConsistent(srcState, destState, myTool)) {
+						continue; // step violates tnode's action-level atoms
+					}
 					for (int k = 0; k < tnode.nextSize(); k++) {
 						TBGraphNode tnode1 = tnode.nextAt(k);
 						long destFP = FP64.Extend(destStateFP, tnode1.getIndex());
@@ -217,6 +223,9 @@ public class LiveCheck1 implements ILiveCheck {
 				for (int j = 0; j < destNodes.size(); j++) {
 					BEGraphNode srcNode = (BEGraphNode) destNodes.elementAt(j);
 					TBGraphNode tnode = srcNode.getTNode(os.getTableau());
+					if (!tnode.isConsistent(destState, destState, myTool)) {
+						continue; // step violates tnode's action-level atoms
+					}
 					for (int k = 0; k < tnode.nextSize(); k++) {
 						TBGraphNode tnode1 = tnode.nextAt(k);
 						long destFP = FP64.Extend(destStateFP, tnode1.getIndex());
@@ -334,6 +343,9 @@ public class LiveCheck1 implements ILiveCheck {
 				for (int i = 0; i < srcNodes.length; i++) {
 					BTGraphNode srcNode = srcNodes[i];
 					TBGraphNode tnode = os.getTableau().getNode(srcNode.getIndex());
+					if (!tnode.isConsistent(s1, s2, myTool)) {
+						continue; // step violates tnode's action-level atoms
+					}
 					for (int j = 0; j < tnode.nextSize(); j++) {
 						TBGraphNode tnode1 = tnode.nextAt(j);
 						BTGraphNode destNode = bgraph.allNodes.getBTNode(fp2, tnode1.getIndex());
@@ -375,6 +387,9 @@ public class LiveCheck1 implements ILiveCheck {
 		int slen = os.getCheckState().length;
 		int alen = os.getCheckAction().length;
 		TBGraphNode tnode = node.getTNode(os.getTableau());
+		if (!tnode.isConsistent(state, state, myTool)) {
+			return; // stuttering step violates tnode's action-level atoms
+		}
 		for (int i = 0; i < tnode.nextSize(); i++) {
 			TBGraphNode tnode1 = tnode.nextAt(i);
 			BTGraphNode destNode = bgraph.allNodes.getBTNode(fp, tnode1.getIndex());
@@ -411,6 +426,9 @@ public class LiveCheck1 implements ILiveCheck {
 				TLCState s1 = nextStates.elementAt(j);
 				long fp1 = s1.fingerPrint();
 				boolean[] checkActionRes1 = null;
+				if (!tnode.isConsistent(s, s1, myTool)) {
+					continue; // step violates tnode's action-level atoms
+				}
 				for (int k = 0; k < tnode.nextSize(); k++) {
 					TBGraphNode tnode1 = tnode.nextAt(k);
 					BTGraphNode destNode = bgraph.allNodes.getBTNode(fp1, tnode1.getIndex());

@@ -255,6 +255,10 @@ public class OrderOfSolution {
 		if (node instanceof LNNext) {
 			return containsBoxOperator(((LNNext) node).getBody());
 		}
+		if (node instanceof LNWeakUntil) {
+			// p W q may hold because p holds forever.
+			return true;
+		}
 		if (node instanceof LNConj) {
 			final LNConj conj = (LNConj) node;
 			for (int i = 0; i < conj.getCount(); i++) {
