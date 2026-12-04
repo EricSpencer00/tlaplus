@@ -12,6 +12,7 @@ import tlc2.TLCGlobals;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.IntValue;
+import tlc2.value.impl.RealValue;
 import tlc2.value.impl.IntervalValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.RecordValue;
@@ -60,6 +61,9 @@ public final class ValueInputStream implements ValueConstants, IValueInputStream
 		}
 		case INTVALUE: {
 			return IntValue.gen(this.dis.readInt());
+		}
+		case REALVALUE: {
+			return RealValue.read(this);
 		}
 		case STRINGVALUE: {
 			return StringValue.createFrom(this);
@@ -124,6 +128,9 @@ public final class ValueInputStream implements ValueConstants, IValueInputStream
 		}
 		case INTVALUE: {
 			return IntValue.gen(this.dis.readInt());
+		}
+		case REALVALUE: {
+			return RealValue.read(this);
 		}
 		case STRINGVALUE: {
 			return StringValue.createFromExternal(this);
