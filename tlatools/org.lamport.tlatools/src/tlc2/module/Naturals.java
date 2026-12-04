@@ -15,6 +15,7 @@ import tlc2.value.Values;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.IntValue;
 import tlc2.value.impl.IntervalValue;
+import tlc2.value.impl.RealValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.UserObj;
 import tlc2.value.impl.UserValue;
@@ -46,15 +47,33 @@ public class Naturals extends UserObj implements ValueConstants
 
     private static Value SetNat = new UserValue(new Naturals());
 
+    /**
+     * @return v if it is an integer or a real number (see RealValue, which only
+     *         specs extending Reals produce).
+     */
+    static Value number(final Value v, final String pos, final String op)
+    {
+        if (!RealValue.isNumber(v))
+        {
+            throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { pos, op, "integer",
+                    Values.ppr(v.toString()) });
+        }
+        return v;
+    }
+
     public static Value Nat()
     {
         return SetNat;
     }
 
-    public static IntValue Plus(IntValue x, IntValue y)
+    public static Value Plus(Value x, Value y)
     {
-        int n1 = x.val;
-        int n2 = y.val;
+        if (!(x instanceof IntValue && y instanceof IntValue))
+        {
+            return RealValue.add(number(x, "first", "+"), number(y, "second", "+"));
+        }
+        int n1 = ((IntValue) x).val;
+        int n2 = ((IntValue) y).val;
         int res = n1 + n2;
         if ((n1 < 0) == (n2 < 0) && (n2 < 0) != (res < 0))
         {
@@ -63,10 +82,14 @@ public class Naturals extends UserObj implements ValueConstants
         return IntValue.gen(res);
     }
 
-    public static IntValue Minus(IntValue x, IntValue y)
+    public static Value Minus(Value x, Value y)
     {
-        int n1 = x.val;
-        int n2 = y.val;
+        if (!(x instanceof IntValue && y instanceof IntValue))
+        {
+            return RealValue.sub(number(x, "first", "-"), number(y, "second", "-"));
+        }
+        int n1 = ((IntValue) x).val;
+        int n2 = ((IntValue) y).val;
         int res = n1 - n2;
         if ((n1 < 0) != (n2 < 0) && (n1 < 0) != (res < 0))
         {
@@ -75,10 +98,14 @@ public class Naturals extends UserObj implements ValueConstants
         return IntValue.gen(res);
     }
 
-    public static IntValue Times(IntValue x, IntValue y)
+    public static Value Times(Value x, Value y)
     {
-        int n1 = x.val;
-        int n2 = y.val;
+        if (!(x instanceof IntValue && y instanceof IntValue))
+        {
+            return RealValue.mul(number(x, "first", "*"), number(y, "second", "*"));
+        }
+        int n1 = ((IntValue) x).val;
+        int n2 = ((IntValue) y).val;
         /* The following line was originally
          *      long res = n1 * n2
          * which was wrong because in Java, * for ints  multiplication mod
@@ -95,6 +122,10 @@ public class Naturals extends UserObj implements ValueConstants
 
     public static IBoolValue LT(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) < 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", "<", "integer",
@@ -111,6 +142,10 @@ public class Naturals extends UserObj implements ValueConstants
 
     public static IBoolValue LE(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) <= 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", "<=", "integer",
@@ -127,6 +162,10 @@ public class Naturals extends UserObj implements ValueConstants
 
     public static IBoolValue GT(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) > 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", ">", "integer",
@@ -144,6 +183,10 @@ public class Naturals extends UserObj implements ValueConstants
 
     public static IBoolValue GEQ(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) >= 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", ">", "integer",
@@ -191,10 +234,20 @@ public class Naturals extends UserObj implements ValueConstants
         return IntValue.gen(r < 0 ? (r + n2) : r);
     }
 
-    public static IntValue Expt(IntValue x, IntValue y)
+    public static Value Expt(Value x, Value y)
     {
-        int n1 = x.val;
-        int n2 = y.val;
+        if (!(x instanceof IntValue && y instanceof IntValue))
+        {
+            final Value base = number(x, "first", "^");
+            if (!(y instanceof IntValue))
+            {
+                throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "second", "^", "integer",
+                        Values.ppr(y.toString()) });
+            }
+            return RealValue.pow(base, ((IntValue) y).val);
+        }
+        int n1 = ((IntValue) x).val;
+        int n2 = ((IntValue) y).val;
         if (n2 < 0)
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "^", "natural number",
@@ -225,6 +278,10 @@ public class Naturals extends UserObj implements ValueConstants
     {
         if (val instanceof UserValue)
         {
+            if (((UserValue) val).userObj instanceof Reals)
+            {
+                return -1;
+            }
             if (((UserValue) val).userObj instanceof Naturals)
             {
                 return 0;
@@ -244,6 +301,8 @@ public class Naturals extends UserObj implements ValueConstants
     {
         if (val instanceof IntValue)
             return ((IntValue) val).val >= 0;
+        if (val instanceof RealValue)
+            return ((RealValue) val).isInteger() && RealValue.compare(val, IntValue.ValZero) >= 0;
         if (val instanceof ModelValue)
             return ((ModelValue) val).modelValueMember(this);
 

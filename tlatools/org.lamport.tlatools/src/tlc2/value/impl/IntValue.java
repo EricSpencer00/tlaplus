@@ -76,6 +76,9 @@ public class IntValue extends Value {
       if (obj instanceof IntValue) {
         return Integer.compare(this.val, ((IntValue)obj).val);
       }
+      if (obj instanceof RealValue) {
+        return RealValue.compare(this, (RealValue) obj);
+      }
       if (!(obj instanceof ModelValue)) {
         Assert.fail("Attempted to compare integer " + Values.ppr(this.toString()) +
         " with non-integer:\n" + Values.ppr(obj.toString()), getSource());
@@ -92,6 +95,9 @@ public class IntValue extends Value {
     try {
       if (obj instanceof IntValue) {
         return this.val == ((IntValue)obj).val;
+      }
+      if (obj instanceof RealValue) {
+        return false; // RealValue's normal form excludes ints.
       }
       if (!(obj instanceof ModelValue)) {
         Assert.fail("Attempted to check equality of integer " + Values.ppr(this.toString()) +

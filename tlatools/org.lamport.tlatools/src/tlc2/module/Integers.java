@@ -15,6 +15,7 @@ import tlc2.value.Values;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.IntValue;
 import tlc2.value.impl.IntervalValue;
+import tlc2.value.impl.RealValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.UserObj;
 import tlc2.value.impl.UserValue;
@@ -57,23 +58,27 @@ public class Integers extends UserObj implements ValueConstants
         return Naturals.Nat();
     }
 
-    public static IntValue Plus(IntValue x, IntValue y)
+    public static Value Plus(Value x, Value y)
     {
         return Naturals.Plus(x, y);
     }
 
-    public static IntValue Minus(IntValue x, IntValue y)
+    public static Value Minus(Value x, Value y)
     {
         return Naturals.Minus(x, y);
     }
 
-    public static IntValue Times(IntValue x, IntValue y)
+    public static Value Times(Value x, Value y)
     {
         return Naturals.Times(x, y);
     }
 
     public static IBoolValue LT(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) < 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", "<", "integer",
@@ -90,6 +95,10 @@ public class Integers extends UserObj implements ValueConstants
 
     public static IBoolValue LE(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) <= 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", "<=", "integer",
@@ -106,6 +115,10 @@ public class Integers extends UserObj implements ValueConstants
 
     public static BoolValue GT(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) > 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", ">", "integer",
@@ -122,6 +135,10 @@ public class Integers extends UserObj implements ValueConstants
 
     public static IBoolValue GEQ(Value x, Value y)
     {
+        if (RealValue.isNumber(x) && RealValue.isNumber(y) && !(x instanceof IntValue && y instanceof IntValue))
+        {
+            return (RealValue.compare(x, y) >= 0) ? BoolValue.ValTrue : BoolValue.ValFalse;
+        }
         if (!(x instanceof IntValue))
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR_AN, new String[] { "first", ">=", "integer",
@@ -141,9 +158,13 @@ public class Integers extends UserObj implements ValueConstants
         return new IntervalValue(x.val, y.val);
     }
 
-    public static IntValue Neg(IntValue x)
+    public static Value Neg(Value x)
     {
-        int n = x.val;
+        if (!(x instanceof IntValue))
+        {
+            return RealValue.neg(Naturals.number(x, "first", "-"));
+        }
+        int n = ((IntValue) x).val;
         if (n == -2147483648)
         {
             throw new EvalException(EC.TLC_MODULE_OVERFLOW, "--2147483648");
@@ -182,8 +203,14 @@ public class Integers extends UserObj implements ValueConstants
         return IntValue.gen(r < 0 ? (r + y.val) : r);
     }
 
-    public static IntValue Expt(IntValue x, IntValue y)
+    public static Value Expt(Value vx, Value vy)
     {
+        if (!(vx instanceof IntValue && vy instanceof IntValue))
+        {
+            return Naturals.Expt(vx, vy);
+        }
+        final IntValue x = (IntValue) vx;
+        final IntValue y = (IntValue) vy;
         if (y.val < 0)
         {
             throw new EvalException(EC.TLC_MODULE_ARGUMENT_ERROR, new String[] { "second", "^", "natural number",
@@ -215,6 +242,10 @@ public class Integers extends UserObj implements ValueConstants
     {
         if (val instanceof UserValue)
         {
+            if (((UserValue) val).userObj instanceof Reals)
+            {
+                return -1;
+            }
             if (((UserValue) val).userObj instanceof Integers)
             {
                 return 0;
@@ -234,6 +265,8 @@ public class Integers extends UserObj implements ValueConstants
     {
         if (val instanceof IntValue)
             return true;
+        if (val instanceof RealValue)
+            return ((RealValue) val).isInteger();
         if (val instanceof ModelValue)
         {
             return ((ModelValue) val).modelValueMember(this);

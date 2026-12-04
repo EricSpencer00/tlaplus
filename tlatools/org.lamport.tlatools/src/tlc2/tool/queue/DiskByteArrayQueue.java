@@ -22,6 +22,7 @@ import tlc2.value.ValueConstants;
 import tlc2.value.impl.BoolValue;
 import tlc2.value.impl.FcnRcdValue;
 import tlc2.value.impl.IntValue;
+import tlc2.value.impl.RealValue;
 import tlc2.value.impl.IntervalValue;
 import tlc2.value.impl.ModelValue;
 import tlc2.value.impl.RecordValue;
@@ -779,6 +780,9 @@ public class DiskByteArrayQueue extends ByteArrayQueue {
 			}
 			case INTVALUE: {
 				return IntValue.gen(this.readInt());
+			}
+			case REALVALUE: {
+				return RealValue.read(this);
 			}
 			case STRINGVALUE: {
 				return StringValue.createFrom(this);

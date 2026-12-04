@@ -112,6 +112,7 @@ import tlc2.value.IBoolValue;
 import tlc2.value.IValue;
 import tlc2.value.ValueConstants;
 import tlc2.value.impl.BoolValue;
+import tlc2.value.impl.RealValue;
 import tlc2.value.impl.CallableValue;
 import tlc2.value.impl.EvaluatingValue;
 import tlc2.value.impl.IntValue;
@@ -2061,8 +2062,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
             return;
         }
         case DecimalKind: {
-            DecimalNode expr1 = (DecimalNode) expr; // SZ: using typed variable
-            Assert.fail(EC.TLC_CANT_HANDLE_REAL_NUMBERS, expr1.toString());
+            final DecimalNode expr1 = (DecimalNode) expr;
+            expr1.setToolObject(toolId, RealValue.of(new java.math.BigDecimal(expr1.toString())));
             return;
         }
         case StringKind: {

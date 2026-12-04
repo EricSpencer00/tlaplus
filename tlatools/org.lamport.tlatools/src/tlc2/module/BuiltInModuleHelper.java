@@ -56,6 +56,8 @@ public class BuiltInModuleHelper {
 					return true;
 				} else if (clazz == Integers.class && value == Integers.serialVersionUID) {
 					return true;
+				} else if (clazz == Reals.class && value == Reals.serialVersionUID) {
+					return true;
 				} else if (clazz == Naturals.class && value == Naturals.serialVersionUID) {
 					return true;
 				} else if (clazz == Sequences.class && value == Sequences.serialVersionUID) {
