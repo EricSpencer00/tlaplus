@@ -17,7 +17,6 @@ import tlc2.util.Context;
 import tlc2.value.IBoolValue;
 import tlc2.value.IValue;
 import util.Assert;
-import util.WrongInvocationException;
 
 /**
  * Handles actions
@@ -109,8 +108,9 @@ public class LNAction extends LiveExprNode {
 	}
 
 	public LiveExprNode makeBinary() {
-		// We do not deal with actions:
-		throw new WrongInvocationException("LiveExprNode.makeBinary: TLC encounters actions.");
+		// Actions are atoms of the tableau; they are checked on the edges of the
+		// behavior graph (see TBGraphNode#isConsistent(TLCState, TLCState, ITool)).
+		return this;
 	}
 
 	public boolean equals(LiveExprNode exp) {

@@ -89,6 +89,18 @@ public class TBGraph extends Vect<TBGraphNode> {
 		return gn;
 	}
 
+	/**
+	 * @return true iff some node of this tableau has action-level atoms.
+	 */
+	public boolean hasStepPreds() {
+		for (int i = 0; i < size(); i++) {
+			if (getNode(i).hasStepPreds()) {
+				return true;
+			}
+		}
+		return false;
+	}
+
 	public TBGraphNode getNode(int idx) {
 		return (TBGraphNode) this.elementAt(idx);
 	}
