@@ -1,6 +1,6 @@
 package tlc2.tool;
 
-public class TemporalExistsAntiTest extends TemporalExistsTestCase {
+public class TemporalExistsAntiTest extends TemporalQuantifierTestCase {
 	public TemporalExistsAntiTest() {
 		super("TemporalExists", "TemporalExistsAnti", "AntiMirror");
 	}

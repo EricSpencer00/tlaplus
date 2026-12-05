@@ -9,8 +9,8 @@ import tlc2.output.EC;
 import tlc2.output.EC.ExitStatus;
 import tlc2.tool.liveness.ModelCheckerTestCase;
 
-/** Properties \EE x : F, checked by TemporalExistsChecker. */
-public abstract class TemporalExistsTestCase extends ModelCheckerTestCase {
+/** Properties \EE x : F and \AA x : F, checked by TemporalQuantifierChecker. */
+public abstract class TemporalQuantifierTestCase extends ModelCheckerTestCase {
 
 	private final String violated;
 	private final int expectedCode;
@@ -18,7 +18,7 @@ public abstract class TemporalExistsTestCase extends ModelCheckerTestCase {
 	/**
 	 * @param violated the property expected to be violated, or null.
 	 */
-	public TemporalExistsTestCase(final String spec, final String config, final String violated) {
+	public TemporalQuantifierTestCase(final String spec, final String config, final String violated) {
 		this(spec, config, violated, violated == null ? ExitStatus.SUCCESS : ExitStatus.VIOLATION_LIVENESS,
 				EC.NO_ERROR);
 	}
@@ -26,7 +26,7 @@ public abstract class TemporalExistsTestCase extends ModelCheckerTestCase {
 	/**
 	 * @param expectedCode an error code TLC is expected to report.
 	 */
-	public TemporalExistsTestCase(final String spec, final String config, final String violated,
+	public TemporalQuantifierTestCase(final String spec, final String config, final String violated,
 			final int exitStatus, final int expectedCode) {
 		super(spec, new String[] { "-config", config + ".cfg" }, exitStatus);
 		this.violated = violated;

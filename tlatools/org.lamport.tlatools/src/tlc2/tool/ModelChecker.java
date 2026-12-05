@@ -123,10 +123,10 @@ public class ModelChecker extends AbstractChecker
 
         this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers());
 
-        this.temporalExists = TemporalExistsChecker.create(this.tool.noDebug());
+        this.temporalQuantifiers = TemporalQuantifierChecker.create(this.tool.noDebug());
     }
 
-    private final java.util.List<TemporalExistsChecker> temporalExists;
+    private final java.util.List<TemporalQuantifierChecker> temporalQuantifiers;
 
     /**
      * This method does model checking on a TLA+ spec. All the visited
@@ -300,7 +300,7 @@ public class ModelChecker extends AbstractChecker
                 }
 
                 // Check properties \EE x : F.
-                result = TemporalExistsChecker.check(this.temporalExists);
+                result = TemporalQuantifierChecker.check(this.temporalQuantifiers);
                 if (result != EC.NO_ERROR) {
                 	return result;
                 }

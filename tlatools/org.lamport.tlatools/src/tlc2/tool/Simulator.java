@@ -92,7 +92,7 @@ public class Simulator {
 	public Simulator(ITool tool, String metadir, String traceFile, boolean deadlock, int traceDepth,
 				long traceNum, String traceActions, RandomGenerator rng, long seed, FilenameToStream resolver,
 				int numWorkers) throws IOException {
-		TemporalExistsChecker.warnUnchecked(tool, "Simulation");
+		TemporalQuantifierChecker.warnUnchecked(tool, "Simulation");
 		this.tool = tool;
 
 		this.checkDeadlock = deadlock && tool.getModelConfig().getCheckDeadlock();
