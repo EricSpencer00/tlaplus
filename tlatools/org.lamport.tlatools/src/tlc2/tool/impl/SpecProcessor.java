@@ -179,6 +179,8 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private Vect<String> temporalNameVec = new Vect<>();
     private Vect<Action> impliedTemporalVec = new Vect<>();
     private Vect<String> impliedTemporalNameVec = new Vect<>();
+    // Properties of the form \EE x : F, checked by TemporalExistsChecker.
+    private final java.util.List<Action> temporalExists = new ArrayList<>();
     
 	public SpecProcessor(final String rootFile, final FilenameToStream resolver, final int toolId, final Defns defns,
 			final ModelConfig config, final SymbolNodeValueLookupProvider snvlp, final OpDefEvaluator ode,
@@ -1500,6 +1502,10 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 			}
           
             int opcode = BuiltInOPs.getOpCode(pred1.getOperator().getName());
+			if (opcode == OPCODE_te) {
+				this.temporalExists.add(new Action(Specs.addSubsts(pred, subs), c, name));
+				return;
+			}
 			if (opcode == OPCODE_bf) {
 				ContextEnumerator ctxts = null;
 				try {
@@ -2438,6 +2444,10 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
 	public String[] getTemporalNames() {
 		return temporalNames;
+	}
+
+	public java.util.List<Action> getTemporalExists() {
+		return temporalExists;
 	}
 
 	public Action[] getImpliedTemporals() {

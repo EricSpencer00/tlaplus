@@ -122,7 +122,11 @@ public class ModelChecker extends AbstractChecker
         this.trace = new ConcurrentTLCTrace(this.metadir, this.tool.getRootName(), this.tool);
 
         this.checkpointSettings = new CheckpointSettings(this.metadir, this.fromChkpt, TLCGlobals.getNumWorkers());
+
+        this.temporalExists = TemporalExistsChecker.create(this.tool.noDebug());
     }
+
+    private final java.util.List<TemporalExistsChecker> temporalExists;
 
     /**
      * This method does model checking on a TLA+ spec. All the visited
@@ -291,6 +295,12 @@ public class ModelChecker extends AbstractChecker
                 
                 // Check the postcondition.
                 result = tool.checkPostCondition();
+                if (result != EC.NO_ERROR) {
+                	return result;
+                }
+
+                // Check properties \EE x : F.
+                result = TemporalExistsChecker.check(this.temporalExists);
                 if (result != EC.NO_ERROR) {
                 	return result;
                 }
