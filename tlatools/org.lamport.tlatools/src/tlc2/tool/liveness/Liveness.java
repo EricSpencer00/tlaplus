@@ -8,6 +8,7 @@ package tlc2.tool.liveness;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
@@ -140,7 +141,7 @@ public class Liveness implements ToolGlobals, ASTConstants {
 	 * the predicate body with []p. For the moment, we require that arguments to
 	 * predicates be computable from its context.
 	 */
-	private static LiveExprNode astToLive(ITool tool, ExprNode expr, Context con) {
+	static LiveExprNode astToLive(ITool tool, ExprNode expr, Context con) {
 		switch (expr.getKind()) {
 		case OpApplKind: {
 			OpApplNode expr1 = (OpApplNode) expr;
@@ -555,6 +556,11 @@ public class Liveness implements ToolGlobals, ASTConstants {
 		case OPCODE_box: {
 			LiveExprNode lnArg = astToLive(tool, (ExprNode) args[0], con);
 			return new LNAll(lnArg);
+		}
+		case OPCODE_arrow: { // E -+-> M
+			final LiveExprNode lnE = astToLive(tool, (ExprNode) args[0], con);
+			final LiveExprNode lnM = astToLive(tool, (ExprNode) args[1], con);
+			return whilePlus(lnE, lnM, expr);
 		}
 		case OPCODE_diamond: {
 			LiveExprNode lnArg = astToLive(tool, (ExprNode) args[0], con);
@@ -992,6 +998,88 @@ public class Liveness implements ToolGlobals, ASTConstants {
 	}
 
 	/**
+	 * Translates E -+-> M into LTL with weak until. By definition,
+	 * E -+-> M holds iff E => M, and for every n, if the first n states
+	 * of a behavior satisfy the closure C(E) of E, then the first n+1 states
+	 * satisfy C(M). With E == IE /\ [][e]_v /\ LE and M == IM /\ [][m]_w /\ LM, where
+	 * IE and IM are state predicates and LE and LM the remaining (liveness)
+	 * conjuncts, C(E) is IE /\ [][e]_v if LE is machine closed, as is any
+	 * conjunction of fairness conditions. Hence, E -+-> M equals
+	 * 
+	 * <pre>
+	 *   /\ IM
+	 *   /\ IE => ([m]_w W ([m]_w /\ ~[e]_v))
+	 *   /\ E => LM
+	 * </pre>
+	 * 
+	 * where the second conjunct says that m holds on every step up to and
+	 * including the first step that violates e. The conjunct E => M of the
+	 * definition reduces to E => LM because the first two conjuncts already
+	 * imply IM /\ [][m]_w under E.
+	 */
+	private static LiveExprNode whilePlus(final LiveExprNode lnE, final LiveExprNode lnM, final ExprNode expr) {
+		final ClosureParts e = new ClosureParts(lnE, expr);
+		final ClosureParts m = new ClosureParts(lnM, expr);
+		final LiveExprNode mStep = conj(m.step);
+		final LiveExprNode safety = new LNConj(conj(m.init), new LNDisj(new LNNeg(conj(e.init)),
+				new LNWeakUntil(mStep, new LNConj(mStep, new LNNeg(conj(e.step))))));
+		if (m.live.isEmpty()) {
+			return safety;
+		}
+		return new LNConj(safety, new LNDisj(new LNNeg(lnE), conj(m.live)));
+	}
+
+	private static LiveExprNode conj(final List<LiveExprNode> conjuncts) {
+		if (conjuncts.isEmpty()) {
+			return LNBool.TRUE;
+		}
+		if (conjuncts.size() == 1) {
+			return conjuncts.get(0);
+		}
+		final LNConj res = new LNConj(conjuncts.size());
+		for (final LiveExprNode c : conjuncts) {
+			res.addConj(c);
+		}
+		return res;
+	}
+
+	/**
+	 * Splits a formula into its state predicates (init), the bodies of its
+	 * [][A]_v conjuncts (step), and all other conjuncts (live).
+	 */
+	private static final class ClosureParts {
+		private final List<LiveExprNode> init = new ArrayList<>();
+		private final List<LiveExprNode> step = new ArrayList<>();
+		private final List<LiveExprNode> live = new ArrayList<>();
+
+		ClosureParts(final LiveExprNode ln, final ExprNode expr) {
+			split(ln, expr);
+		}
+
+		private void split(final LiveExprNode ln, final ExprNode expr) {
+			if (ln instanceof LNConj) {
+				final LNConj lnc = (LNConj) ln;
+				for (int i = 0; i < lnc.getCount(); i++) {
+					split(lnc.getBody(i), expr);
+				}
+			} else if (ln.getLevel() <= LevelConstants.VariableLevel) {
+				init.add(ln);
+			} else if (ln instanceof LNAll
+					&& ((LNAll) ln).getBody().getLevel() == LevelConstants.ActionLevel) {
+				step.add(((LNAll) ln).getBody());
+			} else if (ln.getLevel() == LevelConstants.TemporalLevel && !(ln instanceof LNAll
+					&& ((LNAll) ln).getBody().getLevel() <= LevelConstants.VariableLevel)) {
+				live.add(ln);
+			} else {
+				// []P with P a state predicate is a safety conjunct that is neither an
+				// initial predicate nor a [][A]_v. Rather than mis-classify it as
+				// liveness, give up.
+				Assert.fail(EC.TLC_LIVE_CANNOT_HANDLE_FORMULA, expr.toString());
+			}
+		}
+	}
+
+	/**
 	 * A conjunct makes up of exprs of forms <>[]act, []<>act, []<>state, and
 	 * tf. For a model to be a valid counterexample, it must pass all of these
 	 * tests. This method classifies an expression into <>[]act, []<>act,
@@ -1029,12 +1117,11 @@ public class Liveness implements ToolGlobals, ASTConstants {
 				}
 			}
 		}
-		if (ln.containAction()) {
-			Assert.fail(EC.TLC_LIVE_WRONG_FORMULA_FORMAT);
-		}
 		// If we get here (because of a temporal formula), a tableau is
 		// consequently going to be created. This part corresponds to the
-		// ideas in the MP book.
+		// ideas in the MP book. Actions that are not of the forms above, such
+		// as the <<A>>_v in <><<A>>_v or [](P => <><<A>>_v), become atoms of the
+		// tableau that are evaluated on the edges of the behavior graph.
 		pem.tfs.addElement(ln);
 	}
 

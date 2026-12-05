@@ -62,6 +62,8 @@ import tla2sany.semantic.AssumeNode;
 import tla2sany.semantic.DecimalNode;
 import tla2sany.semantic.Errors;
 import tla2sany.semantic.ExprNode;
+import tla2sany.semantic.ASTConstants;
+import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.ExternalModuleTable;
 import tla2sany.semantic.Generator;
@@ -179,6 +181,64 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
     private Vect<String> temporalNameVec = new Vect<>();
     private Vect<Action> impliedTemporalVec = new Vect<>();
     private Vect<String> impliedTemporalNameVec = new Vect<>();
+    // Properties \EE x : F and \AA x : F, checked by TemporalQuantifierChecker.
+    private final java.util.List<Action> temporalQuantifiers = new ArrayList<>();
+    // Variables hidden by \EE in the specification, as additional state variables.
+    private final Map<FormalParamNode, OpDeclNode> hiddenVariables = new java.util.IdentityHashMap<>();
+
+    /**
+     * Adds a state variable for each variable that \EE hides in the conjuncts of
+     * the SPECIFICATION.
+     */
+    private OpDeclNode[] withHiddenVariables(final OpDeclNode[] vars) {
+        final String specName = this.config.getSpec();
+        if (specName == null || specName.isEmpty()) {
+            return vars;
+        }
+        final SymbolNode spec = this.rootModule.getContext().getSymbol(UniqueString.uniqueStringOf(specName));
+        if (!(spec instanceof OpDefNode) || ((OpDefNode) spec).getBody() == null) {
+            return vars;
+        }
+        collectHidden(((OpDefNode) spec).getBody(), 0);
+        if (this.hiddenVariables.isEmpty()) {
+            return vars;
+        }
+        final java.util.List<OpDeclNode> res = new ArrayList<>(java.util.Arrays.asList(vars));
+        for (final Map.Entry<FormalParamNode, OpDeclNode> e : this.hiddenVariables.entrySet()) {
+            for (final OpDeclNode v : vars) {
+                if (v.getName() == e.getKey().getName()) {
+                    Assert.fail(EC.GENERAL, "The specification hides " + v.getName()
+                            + " with \\EE, which is also the name of a state variable; rename one of them.");
+                }
+            }
+            res.add(e.getValue());
+        }
+        return res.toArray(new OpDeclNode[0]);
+    }
+
+    private void collectHidden(final ExprNode e, final int depth) {
+        if (depth > 64 || !(e instanceof OpApplNode)) {
+            return;
+        }
+        final OpApplNode appl = (OpApplNode) e;
+        final int opcode = BuiltInOPs.getOpCode(appl.getOperator().getName());
+        if (opcode == OPCODE_te) {
+            for (final FormalParamNode x : appl.getUnbdedQuantSymbols()) {
+                this.hiddenVariables.put(x, new OpDeclNode(x.getName(), ASTConstants.VariableDeclKind,
+                        LevelConstants.VariableLevel, 0, this.rootModule, null, x.getTreeNode()));
+            }
+            collectHidden((ExprNode) appl.getArgs()[0], depth + 1);
+        } else if (opcode == OPCODE_cl || opcode == OPCODE_land || opcode == OPCODE_nop) {
+            for (final ExprOrOpArgNode a : appl.getArgs()) {
+                if (a instanceof ExprNode) {
+                    collectHidden((ExprNode) a, depth + 1);
+                }
+            }
+        } else if (opcode == 0 && appl.getOperator() instanceof OpDefNode
+                && ((OpDefNode) appl.getOperator()).getBody() != null && appl.getArgs().length == 0) {
+            collectHidden(((OpDefNode) appl.getOperator()).getBody(), depth + 1);
+        }
+    }
     
 	public SpecProcessor(final String rootFile, final FilenameToStream resolver, final int toolId, final Defns defns,
 			final ModelConfig config, final SymbolNodeValueLookupProvider snvlp, final OpDefEvaluator ode,
@@ -469,8 +529,9 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 				String.format(" Module-Table lookup failure for module name %s derived from %s file name.",
 						rootName.toString(), this.rootFile));
 
-        // Get all the state variables in the spec:
-        OpDeclNode[] varDecls = this.rootModule.getVariableDecls();
+        // Get all the state variables in the spec, including those that the
+        // specification hides with \EE (SPECIFICATION \EE x : S).
+        OpDeclNode[] varDecls = withHiddenVariables(this.rootModule.getVariableDecls());
 
         this.variablesNodes = new OpDeclNode[varDecls.length];
         UniqueString[] varNames = new UniqueString[varDecls.length];
@@ -1165,6 +1226,16 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 			}
 
             int opcode = BuiltInOPs.getOpCode(pred1.getOperator().getName());
+            if (opcode == OPCODE_te && this.hiddenVariables.keySet().containsAll(
+            		java.util.Arrays.asList(pred1.getUnbdedQuantSymbols()))) {
+            	// \EE x : S: check S with x as a state variable.
+            	Context c1 = c;
+            	for (FormalParamNode x : pred1.getUnbdedQuantSymbols()) {
+            		c1 = c1.cons(x, new tlc2.tool.HiddenVariable(this.hiddenVariables.get(x)));
+            	}
+            	this.processConfigSpec((ExprNode) args[0], c1, subs, stack);
+            	return;
+            }
             if ((opcode == OPCODE_te) || (opcode == OPCODE_tf))
             {
             	Assert.fail(EC.TLC_SPECIFICATION_FEATURES_TEMPORAL_QUANTIFIER);
@@ -1500,6 +1571,11 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 			}
           
             int opcode = BuiltInOPs.getOpCode(pred1.getOperator().getName());
+			if (opcode != OPCODE_cl && opcode != OPCODE_land && opcode != OPCODE_bf
+					&& tlc2.tool.TemporalQuantifierChecker.containsQuantifier(pred1)) {
+				this.temporalQuantifiers.add(new Action(Specs.addSubsts(pred, subs), c, name));
+				return;
+			}
 			if (opcode == OPCODE_bf) {
 				ContextEnumerator ctxts = null;
 				try {
@@ -2438,6 +2514,10 @@ public class SpecProcessor implements ValueConstants, ToolGlobals {
 
 	public String[] getTemporalNames() {
 		return temporalNames;
+	}
+
+	public java.util.List<Action> getTemporalQuantifiers() {
+		return temporalQuantifiers;
 	}
 
 	public Action[] getImpliedTemporals() {

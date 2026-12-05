@@ -188,6 +188,10 @@ public class TBPar extends Vect<LiveExprNode> {
 				// Beta-Expansion: p \/ expands to p, q
 				kappa1 = ((LNDisj) ln).getBody(0);
 				kappa2 = ((LNDisj) ln).getBody(1);
+			} else if (ln instanceof LNWeakUntil) {
+				// Beta-Expansion: p W q expands to q, p /\ ()(p W q)
+				kappa1 = ((LNWeakUntil) ln).getRight();
+				kappa2 = ((LNWeakUntil) ln).getStep();
 			}
 			if ((kappa1 != null) && !terms.member(kappa1) && !terms.member(kappa2)) {
 				TBParVec ps1 = particleClosure(terms.append(kappa1), alphas, betas);
@@ -239,6 +243,9 @@ public class TBPar extends Vect<LiveExprNode> {
 			} else if (ln instanceof LNDisj) {
 				LNDisj lnd = (LNDisj) ln;
 				ts.addElement(new TBTriple(lnd, lnd.getBody(0), lnd.getBody(1)));
+			} else if (ln instanceof LNWeakUntil) {
+				LNWeakUntil lnu = (LNWeakUntil) ln;
+				ts.addElement(new TBTriple(lnu, lnu.getRight(), lnu.getStep()));
 			}
 		}
 		return ts;
@@ -266,7 +273,7 @@ public class TBPar extends Vect<LiveExprNode> {
 			LiveExprNode ln = this.exprAt(i);
 			// Implementation not aligned with TBGraphNode::new because here we split into
 			// pos and neg bins.
-			if (ln instanceof LNState || ln instanceof LNBool) {
+			if (ln instanceof LNState || ln instanceof LNAction || ln instanceof LNBool) {
 				pos.addElement(ln);
 			} else if (ln instanceof LNNeg) {
 				LiveExprNode body = ((LNNeg) ln).getBody();
@@ -274,7 +281,7 @@ public class TBPar extends Vect<LiveExprNode> {
 				// toDNF, the sub-terms of LNNeg can only be LNState and LNBool, but not
 				// arbitrary terms such as ~[]p or []<>p.
 				//assert body instanceof LNState || body instanceof LNBool;
-				if (body instanceof LNState || body instanceof LNBool) {
+				if (body instanceof LNState || body instanceof LNAction || body instanceof LNBool) {
 					neg.addElement(body);
 				}
 			}
@@ -327,6 +334,15 @@ public class TBPar extends Vect<LiveExprNode> {
 				// See page 452, Closure and Particles, 3. item
 				result.addElement(new LNNext(ln));
 				tps.addElement(((LNAll) ln).getBody());
+			} else if (ln instanceof LNWeakUntil) {
+				// p W q expands into q and p /\ ()(p W q). The latter and its LNNext go
+				// straight into the result; pushing them onto tps would revisit p W q forever.
+				final LNWeakUntil lnu = (LNWeakUntil) ln;
+				result.addElement(ln);
+				result.addElement(lnu.getStep());
+				result.addElement(new LNNext(ln));
+				tps.addElement(lnu.getLeft());
+				tps.addElement(lnu.getRight());
 			} else if (ln instanceof LNConj) {
 				LNConj lnc = (LNConj) ln;
 				for (int i = 0; i < lnc.getCount(); i++) {
@@ -339,7 +355,7 @@ public class TBPar extends Vect<LiveExprNode> {
 					tps.addElement(lnd.getBody(i));
 				}
 				result.addElement(ln);
-			} else if (ln instanceof LNState) {
+			} else if (ln instanceof LNState || ln instanceof LNAction) {
 				result.addElement(ln);
 			} else if (ln instanceof LNBool) {
 				result.addElement(ln);

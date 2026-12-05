@@ -58,6 +58,7 @@ public class DFIDModelChecker extends AbstractChecker
 			boolean deadlock, String fromChkpt, long startTime) throws EvalException, IOException {
         // call the abstract constructor
         super(tool, metadir, stateWriter, deadlock, fromChkpt, startTime);
+		TemporalQuantifierChecker.warnUnchecked(tool, "Depth-first model checking");
 
 		// https://github.com/tlaplus/tlaplus/issues/548
 		Assert.check(TLCGlobals.getNumWorkers() == 1, EC.GENERAL,

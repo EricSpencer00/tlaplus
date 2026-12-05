@@ -686,7 +686,24 @@ public class LiveCheck implements ILiveCheck {
 				}
 				nextStates.resetNext();
 			}
-			
+
+			// Likewise, pre-compute for each tableau node with action-level atoms (e.g.
+			// <<A>>_v in <><<A>>_v) whether the step s0 -> s1 satisfies them.
+			final BitVector stepConsistency = tableau.hasStepPreds() ? new BitVector(tableau.size() * succCnt) : null;
+			if (stepConsistency != null) {
+				final Enumeration<TBGraphNode> tnodes = tableau.elements();
+				while (tnodes.hasMoreElements()) {
+					final TBGraphNode tableauNode = tnodes.nextElement();
+					for (int sidx = 0; sidx < succCnt; sidx++) {
+						final TLCState s1 = nextStates.next();
+						if (tableauNode.isConsistent(s0, s1, tool)) {
+							stepConsistency.set((tableauNode.getIndex() * succCnt) + sidx);
+						}
+					}
+					nextStates.resetNext();
+				}
+			}
+
 			LongVec prefix = null;
 
 			// At this point only constant time operations are allowed =>
@@ -734,11 +751,13 @@ public class LiveCheck implements ILiveCheck {
 						final TLCState s1 = nextStates.next();
 						final long successor = s1.fingerPrint();
 						final boolean isDone = dgraph.isDone(successor);
+						final boolean isStepConsistent = stepConsistency == null
+								|| stepConsistency.get((tidx0 * succCnt) + sidx);
 						for (int k = 0; k < tnode0.nextSize(); k++) {
 							final TBGraphNode tnode1 = tnode0.nextAt(k);
 							// Check if the successor is new, i.e, if the pointer ptr equals -1.
 							final long ptr1 = dgraph.getPtr(successor, tnode1.getIndex());
-							if (consistency.get((tnode1.getIndex() * succCnt) + sidx)
+							if (isStepConsistent && consistency.get((tnode1.getIndex() * succCnt) + sidx)
 									// We cannot infer from successor t being in the fingerprint graph (FG), that it is
 									// also in the behavior graph (BG):
 									// a) Worker A might add t to FG. B observes t in the fingerprint graph and adds
@@ -893,7 +912,9 @@ public class LiveCheck implements ILiveCheck {
 			// graph:
 			final int nextSize = tnode.nextSize();
 			final BitVector checkActionResults = nextSize > 0 ? oos.checkAction(tool, s, s, new BitVector(alen), 0) : null;
-			for (int i = 0; i < nextSize; i++) {
+			// The stuttering step s -> s has to satisfy tnode's action-level atoms.
+			final int selfLoops = tnode.isConsistent(s, s, tool) ? nextSize : 0;
+			for (int i = 0; i < selfLoops; i++) {
 				final TBGraphNode tnode1 = tnode.nextAt(i);
 				final int tidx1 = tnode1.getIndex();
 				final long ptr1 = dgraph.getPtr(fp, tidx1);
@@ -948,6 +969,10 @@ public class LiveCheck implements ILiveCheck {
 						final long fp1 = s1.fingerPrint();
 						final BitVector checkActionRes = oos.checkAction(tool, s, s1, new BitVector(alen), 0);
 						boolean isDone = dgraph.isDone(fp1);
+						if (!tnode.isConsistent(s, s1, tool)) {
+							cnt += tnode.nextSize();
+							continue;
+						}
 						for (int k = 0; k < tnode.nextSize(); k++) {
 							final TBGraphNode tnode1 = tnode.nextAt(k);
 							final int tidx1 = tnode1.getIndex();
@@ -973,7 +998,10 @@ public class LiveCheck implements ILiveCheck {
 					}
 				}
 			}
-			if (numSucc < node.succSize()) {
+			// Also write a node without any successors, which exists if every step from s
+			// violates tnode's action-level atoms. Otherwise, the node stays recorded
+			// without a disk pointer, and TableauDiskGraph#getPath cannot traverse it.
+			if (numSucc < node.succSize() || (numSucc == 0 && tnode.hasStepPreds())) {
 				node.realign(); // see node.addTransition() hint
 				dgraph.addNode(node);
 			}

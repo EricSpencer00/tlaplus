@@ -23,6 +23,7 @@ public class TBGraphNode {
 	public final Vect<TBGraphNode> nexts; // outlinks
 	private int index; // unique id for this node
 	private final LiveExprNode[] statePreds; // state predicates in the particle
+	private final LiveExprNode[] stepPreds; // action predicates in the particle, checked on outgoing edges
 
 
 	public TBGraphNode(TBPar par) {
@@ -30,6 +31,7 @@ public class TBGraphNode {
 		this.index = 0;
 		this.nexts = new Vect<>();
 		TBPar preds = new TBPar(par.size());
+		TBPar steps = new TBPar(0);
 		for (int i = 0; i < par.size(); i++) {
 			LiveExprNode ln = par.exprAt(i);
 			// MAK 04/15/2021: See MAK 04/15/2021 notes in comment of
@@ -48,22 +50,59 @@ public class TBGraphNode {
 			// state predicates evaluate to false for a given state in
 			// tlc2.tool.liveness.TBGraphNode.isConsistent(TLCState, ITool), the state gets
 			// excluded from the behavior graph.
-			// The assertion with msg "Found LNAction(s) in temporal formulae." in
-			// Liveness.java implies that the LiveExprNode sub-types that we can encounter
-			// here won't include LNActions. The comment of
-			// tlc2.tool.liveness.TBPar.positiveClosure() confirms it too.
-			// However, ln.getLevel might still be action or temporal because of e.g. formulae
-			// such as `[]~someStatePredicate` as negation of `<>someStatePredicate`, or
-			// `()[]~(someStatePredicate)` as a particle of `[]-someStatePredicate` with `()`
-			// denoting LNNext/LTL's next operator.
+			// Action-level atoms (LNAction, possibly negated or combined with state
+			// predicates) go to stepPreds. Temporal-level particles such as `[]~P` or
+			// `()[]~P` (`()` denoting LNNext) are neither.
 			if (ln.getLevel() <= LevelConstants.VariableLevel) {
 				preds.addElement(ln);
+			} else if (ln.containAction() && isStepFormula(ln)) {
+				// An action-level atom (e.g. the <<A>>_v of <><<A>>_v) at this tableau node
+				// constrains the step from the state at this node to its successor.
+				steps.addElement(ln);
 			}
+		}
+		this.stepPreds = new LiveExprNode[steps.size()];
+		for (int i = 0; i < steps.size(); i++) {
+			this.stepPreds[i] = steps.exprAt(i);
 		}
 		this.statePreds = new LiveExprNode[preds.size()];
 		for (int i = 0; i < preds.size(); i++) {
 			this.statePreds[i] = preds.exprAt(i);
 		}
+	}
+
+	/**
+	 * @return true iff ln is built from state predicates and actions with
+	 *         negation, conjunction and disjunction only, i.e. it is evaluated on a
+	 *         single step. LNNext is action-level too, but it is the tableau's own
+	 *         next-operator and is handled by the successor relation.
+	 */
+	private static boolean isStepFormula(final LiveExprNode ln) {
+		if (ln.getLevel() <= LevelConstants.VariableLevel || ln instanceof LNAction) {
+			return true;
+		}
+		if (ln instanceof LNNeg) {
+			return isStepFormula(((LNNeg) ln).getBody());
+		}
+		if (ln instanceof LNConj) {
+			final LNConj c = (LNConj) ln;
+			for (int i = 0; i < c.getCount(); i++) {
+				if (!isStepFormula(c.getBody(i))) {
+					return false;
+				}
+			}
+			return true;
+		}
+		if (ln instanceof LNDisj) {
+			final LNDisj d = (LNDisj) ln;
+			for (int i = 0; i < d.getCount(); i++) {
+				if (!isStepFormula(d.getBody(i))) {
+					return false;
+				}
+			}
+			return true;
+		}
+		return false;
 	}
 
 	public int getIndex() {
@@ -112,6 +151,25 @@ public class TBGraphNode {
 		return true;
 	}
 	
+	public final boolean hasStepPreds() {
+		return this.stepPreds.length > 0;
+	}
+
+	/**
+	 * @return true iff the step from state s to its successor s1 satisfies the
+	 *         action-level atoms of this tableau node. An edge
+	 *         <<s, this>> -> <<s1, t1>> of the behavior graph exists only if this
+	 *         holds.
+	 */
+	public boolean isConsistent(final TLCState s, final TLCState s1, final ITool tool) {
+		for (int j = 0; j < this.stepPreds.length; j++) {
+			if (!this.stepPreds[j].eval(tool, s, s1)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
 	private final boolean isSelfLoop() {
 		if (nextSize() == 1) {
 			return nextAt(0) == this;

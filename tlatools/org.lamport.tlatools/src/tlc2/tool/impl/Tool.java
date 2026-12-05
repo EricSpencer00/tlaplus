@@ -37,6 +37,7 @@ import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
+import tlc2.tool.EnabledChoices;
 import tlc2.tool.EvalControl;
 import tlc2.tool.EvalException;
 import tlc2.tool.IActionItemList;
@@ -2603,9 +2604,12 @@ public abstract class Tool
           }
         case OPCODE_enabled:
           {
-            TLCState sfun = TLCStateFun.Empty;
-            Context c1 = Context.branch(c);
-            sfun = this.enabled(args[0], ActionItemList.Empty, c1, s0, sfun, cm);
+            final Context c1 = Context.branch(c);
+            final SemanticNode arg0 = args[0];
+            final TLCState st0 = s0;
+            final CostModel cm0 = cm;
+            final TLCState sfun = EnabledChoices.enabled(
+                () -> this.enabled(arg0, ActionItemList.Empty, c1, st0, TLCStateFun.Empty, cm0));
             return (sfun != null) ? BoolValue.ValTrue : BoolValue.ValFalse;
           }
         case OPCODE_eq:
@@ -2977,18 +2981,18 @@ public abstract class Tool
   
   @Override
   public final TLCState enabled(SemanticNode pred, Context c, TLCState s0, TLCState s1) {
-		  return enabled(pred, ActionItemList.Empty, c, s0, s1, CostModel.DO_NOT_RECORD);
+		  return EnabledChoices.enabled(() -> enabled(pred, ActionItemList.Empty, c, s0, s1, CostModel.DO_NOT_RECORD));
   }
   
   @Override
   public final TLCState enabled(SemanticNode pred, Context c, TLCState s0, TLCState s1, ExprNode subscript, final int ail) {
       ActionItemList acts = (ActionItemList) ActionItemList.Empty.cons(subscript, c, CostModel.DO_NOT_RECORD, ail);
-	  return enabled(pred, acts, c, s0, s1, CostModel.DO_NOT_RECORD);
+	  return EnabledChoices.enabled(() -> enabled(pred, acts, c, s0, s1, CostModel.DO_NOT_RECORD));
   }
   
   @Override
   public final TLCState enabled(SemanticNode pred, IActionItemList acts, Context c, TLCState s0, TLCState s1) {
-		  return enabled(pred, acts, c, s0, s1, CostModel.DO_NOT_RECORD);
+		  return EnabledChoices.enabled(() -> enabled(pred, acts, c, s0, s1, CostModel.DO_NOT_RECORD));
   }
 
   /**
@@ -3234,6 +3238,7 @@ public abstract class Tool
         case OPCODE_cl: // ConjList
         case OPCODE_land:
           {
+            args = EnabledOrder.order(pred, args);
             ActionItemList acts1 = acts;
             for (int i = alen - 1; i > 0; i--)
             {
@@ -3372,6 +3377,12 @@ public abstract class Tool
             SymbolNode var = this.getPrimedVar(args[0], c, true);
             if (var == null)
             {
+              // e = v' with v' not yet assigned: assign v' (ENABLED only).
+              final SymbolNode rvar = this.getPrimedVar(args[1], c, true);
+              if (rvar != null && s1.lookup(rvar.getName()) == null) {
+                final Value lval = this.eval(args[0], c, s0, s1, EvalControl.Enabled, cm);
+                return this.enabled(acts, s0, s1.bind(rvar, lval), cm);
+              }
               Value bval = this.eval(pred, c, s0, s1, EvalControl.Enabled, cm);
               if (!((BoolValue) bval).val) {
                 return null;

@@ -36,6 +36,7 @@ import tlc2.output.EC;
 import tlc2.tool.Action;
 import tlc2.tool.BuiltInOPs;
 import tlc2.tool.Defns;
+import tlc2.tool.TemporalQuantifierChecker;
 import tlc2.tool.TLCState;
 import tlc2.tool.ToolGlobals;
 import tlc2.tool.impl.Tool.Mode;
@@ -450,6 +451,14 @@ abstract class Spec
     public final Object lookup(SymbolNode opNode, Context c, TLCState s, boolean cutoff)
     {
         Object result = lookup(opNode, c, cutoff, toolId);
+        if (result instanceof tlc2.tool.HiddenVariable) {
+            final Object v = s.lookup(((tlc2.tool.HiddenVariable) result).decl.getName());
+            return v != null ? v : opNode;
+        }
+        if (result instanceof TemporalQuantifierChecker.Binding) {
+            // A variable bound by \EE: its value in state s.
+            return ((TemporalQuantifierChecker.Binding) result).in(s);
+        }
         if (result != opNode) {
             return result;
         }
