@@ -73,6 +73,9 @@ public interface SymbolNodeValueLookupProvider {
 					LazyValue lval = (LazyValue) val;
 					return getVar(lval.expr, lval.con, cutoff, forToolId);
 				}
+				if (val instanceof tlc2.tool.HiddenVariable) {
+					return ((tlc2.tool.HiddenVariable) val).decl;
+				}
 				if (val instanceof OpDefNode) {
 					return getVar(((OpDefNode) val).getBody(), c, cutoff, forToolId);
 				}
@@ -273,6 +276,9 @@ public interface SymbolNodeValueLookupProvider {
             } else if (val instanceof MethodValue) {
             	final MethodValue mv = (MethodValue) val;
             	level = Math.max(level, mv.getMinLevel());
+			} else if (val instanceof tlc2.tool.TemporalQuantifierChecker.Binding) {
+				// A variable bound by \EE or \AA.
+				level = Math.max(level, 1);
 			}
 		}
 		return level;

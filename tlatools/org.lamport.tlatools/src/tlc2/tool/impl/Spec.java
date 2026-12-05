@@ -451,6 +451,10 @@ abstract class Spec
     public final Object lookup(SymbolNode opNode, Context c, TLCState s, boolean cutoff)
     {
         Object result = lookup(opNode, c, cutoff, toolId);
+        if (result instanceof tlc2.tool.HiddenVariable) {
+            final Object v = s.lookup(((tlc2.tool.HiddenVariable) result).decl.getName());
+            return v != null ? v : opNode;
+        }
         if (result instanceof TemporalQuantifierChecker.Binding) {
             // A variable bound by \EE: its value in state s.
             return ((TemporalQuantifierChecker.Binding) result).in(s);

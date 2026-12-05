@@ -7,6 +7,7 @@ import java.util.BitSet;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -15,17 +16,20 @@ import java.util.stream.Collectors;
 
 import tla2sany.semantic.ASTConstants;
 import tla2sany.semantic.ExprNode;
+import tla2sany.semantic.ExprOrOpArgNode;
 import tla2sany.semantic.FormalParamNode;
 import tla2sany.semantic.LetInNode;
 import tla2sany.semantic.OpApplNode;
 import tla2sany.semantic.OpDefNode;
+import tla2sany.semantic.SemanticNode;
 import tla2sany.semantic.SymbolNode;
 import tlc2.output.EC;
 import tlc2.output.MP;
 import tlc2.output.StatePrinter;
+import tlc2.tool.liveness.LiveExprNode;
+import tlc2.tool.liveness.QuantifiedFormula;
+import tlc2.tool.liveness.QuantifiedFormula.Acceptor;
 import tlc2.util.Context;
-import tlc2.value.IBoolValue;
-import tlc2.value.IValue;
 import tlc2.value.impl.Enumerable;
 import tlc2.value.impl.LazyValue;
 import tlc2.value.impl.SetEnumValue;
@@ -35,40 +39,46 @@ import util.Assert;
 import util.Assert.TLCRuntimeException;
 
 /**
- * Checks properties \EE x : F and \AA x : (A => B) of a finite-state model.
+ * Checks properties with temporal quantifiers \EE and \AA on a finite-state
+ * model.
  * <p>
- * The hidden variables x = <<x1, ..., xn>> range over a finite set of
- * candidate tuples: the product of the sets Si of conjuncts xi \in Si of the
- * initial predicate, or, for \EE, the values that the formulas xi = e,
- * xi' = e and xi' \in S of the body produce on the state graph. F, A and B
- * are conjunctions of state predicates (initial), [][S]_v and []P (safety),
- * and WF_v(C), SF_v(C), []<>X and <>[]X (liveness). Fairness of the
- * specification must be a conjunction of WF and SF.
+ * <b>Prenex form.</b> The property is brought into the form Q x : M, Q being
+ * \EE or \AA and M free of quantifiers, using (for x not free in G)
+ * (\EE x : F) /\ G == \EE x : (F /\ G), the same for \/, ~\EE x : F ==
+ * \AA x : ~F, <>\EE x : F == \EE x : <>F and []\AA x : F == \AA x : []F. A
+ * property that needs both quantifiers, or \EE under [] (\AA under <>), is
+ * rejected.
  * <p>
- * \EE: a behavior of the spec violates \EE x : F iff no sequence of hidden
- * values, possibly with additional steps that change only x (\EE ignores
- * stuttering), satisfies F. Hidden values form a finite automaton over the
- * spec's steps. For a finite prefix u, W(u) is the set of hidden values a run
- * can end in (subset construction); W(u) empty is a safety violation. For a
- * lasso u c^w, a run is accepting iff it satisfies F's liveness. The profile
- * of c maps each pair (v, v') of hidden values to the sets of liveness events
- * that runs over c from v to v' see. Profiles compose, there are finitely many,
- * and W(u) together with the profile of c decides whether u c^w has an
- * accepting run (Ramsey-based complementation). The checker enumerates
- * <<state, W>> pairs and, from every state, the <<state, profile, spec
- * fairness>> triples of closed walks; a fair cycle without an accepting run
- * is a counterexample.
+ * <b>Values of x.</b> For \AA, a conjunct [](x \in S) of an antecedent fixes
+ * the finite set S. For \EE, a conjunct [](x \in S) of M fixes S; otherwise x
+ * ranges over the values of conjuncts x \in S of M's initial predicate and of
+ * the formulas x = e, x' = e and x' \in S of M on the state graph. A value
+ * missing from the latter can only make TLC report a violation of \EE.
  * <p>
- * \AA: x : (A => B) is violated iff some behavior of the spec and some hidden
- * values satisfy A but not B. The checker searches the product of the state
- * graph with the hidden values for a path violating B's safety, or for a fair
- * strongly connected component that satisfies A's liveness and violates a
- * conjunct of B's liveness (Streett emptiness), and extends the former by a
- * cycle satisfying A's liveness.
+ * <b>Formulas.</b> M and the liveness of the specification are any temporal
+ * formulas TLC's liveness checking handles, with actions anywhere
+ * ({@link Acceptor}: conditions []<>X, <>[]X and <>[]P \/ []<>Q on steps, and
+ * a tableau for the rest).
  * <p>
- * During evaluation, each xi is bound to a {@link Binding}, which
- * {@link tlc2.tool.impl.Spec#lookup} resolves to the value of xi in the state
- * being read.
+ * <b>\AA x : M</b> is violated iff some behavior and values of x satisfy the
+ * spec's liveness and ~M: the checker searches the product of the state graph,
+ * the values of x and the tableau of SpecLiveness /\ ~M for an accepting lasso.
+ * <p>
+ * <b>\EE x : M</b> is violated iff some behavior of the spec has no values of
+ * x, possibly with extra steps changing only x (\EE ignores stuttering), that
+ * satisfy M. The values of x and the tableau nodes of M form an automaton over
+ * the spec's steps; the checker complements it. For a prefix u, W(u) is the set
+ * of automaton states runs can end in (subset construction); W(u) empty with a
+ * fair continuation is a violation. For a lasso u c^w, the profile of c maps
+ * pairs of automaton states to the event sets runs over c see; profiles compose
+ * and are finitely many, and W(u) and the profile decide whether u c^w has an
+ * accepting run (Ramsey-based complementation). From every <<state, spec
+ * tableau node>> of the subset construction, the checker enumerates the
+ * profiles of the closed walks that satisfy the spec's liveness.
+ * <p>
+ * Each x is bound in the evaluation context to a {@link Binding}, which
+ * {@link tlc2.tool.impl.Spec#lookup} resolves to the value of x in the state
+ * being read; ENABLED tries all next values ({@link EnabledChoices}).
  */
 public final class TemporalQuantifierChecker {
 
@@ -92,8 +102,6 @@ public final class TemporalQuantifierChecker {
 		}
 	}
 
-	private static final int WF = 0, SF = 1, AE = 2, EA = 3;
-
 	private static final class Formula {
 		final ExprNode expr;
 		final Context con;
@@ -104,113 +112,92 @@ public final class TemporalQuantifierChecker {
 		}
 	}
 
-	/** WF_sub(act), SF_sub(act), []<>act or <>[]act. */
-	private static final class Cond {
-		final int kind;
-		final ExprNode act;
-		final ExprNode sub;
-		final Context con;
-
-		Cond(final int kind, final ExprNode act, final ExprNode sub, final Context con) {
-			this.kind = kind;
-			this.act = act;
-			this.sub = sub;
-			this.con = con;
-		}
-	}
-
-	/** A conjunction of initial predicates, [][S]_v, []P and liveness. */
-	private static final class Part {
-		final List<Formula> inits = new ArrayList<>();
-		final List<Formula> steps = new ArrayList<>();
-		final List<Formula> always = new ArrayList<>();
-		final List<Cond> live = new ArrayList<>();
-	}
-
 	private final ITool tool;
 	private final String name;
-	private final boolean exists;
-	private final OpApplNode quant;
+	private final ExprNode root;
+	private Boolean exists; // null until the first quantifier
 	private final List<Binding> bindings = new ArrayList<>();
 	private final List<FormalParamNode> params = new ArrayList<>();
-	private final List<Value[]> domains = new ArrayList<>();
-	private final Part body = new Part(); // F for \EE, B for \AA
-	private final Part assumption = new Part(); // A for \AA
-	private final List<Formula> initAssigns = new ArrayList<>();
-	private final List<Formula> stepAssigns = new ArrayList<>();
-	private final List<int[]> assignTargets = new ArrayList<>();
+	private final List<Set<Value>> closed = new ArrayList<>(); // [](x \in S)
+	private final List<Set<Value>> open = new ArrayList<>(); // x \in S in the initial predicate
+	private final List<Formula> leaves = new ArrayList<>();
+	private final LiveExprNode matrix;
 
 	private TemporalQuantifierChecker(final ITool tool, final Action property) {
 		this.tool = tool;
 		this.name = property.getName().toString();
-		this.quant = (OpApplNode) property.pred;
-		this.exists = BuiltInOPs.getOpCode(this.quant.getOperator().getName()) == ToolGlobals.OPCODE_te;
-		final Context c = bind(this.quant, property.con);
-		final ExprNode f = (ExprNode) this.quant.getArgs()[0];
-		if (this.exists) {
-			split(f, c, this.body);
-		} else {
-			final OpApplNode imp = implication(f, c);
-			if (imp == null) {
-				fail("TLC checks \\AA x : F only if F is an implication A => B whose A has conjuncts x \\in S "
-						+ "for finite sets S.");
-			}
-			split((ExprNode) imp.getArgs()[0], this.implCon, this.assumption);
-			split((ExprNode) imp.getArgs()[1], this.implCon, this.body);
+		this.root = (ExprNode) property.pred;
+		this.matrix = convert(fromReachable(this.root, property.con), this.startCon, true, false, false, true, false);
+		if (this.exists == null) {
+			fail("The property contains no temporal quantifier.");
 		}
 		for (int i = 0; i < this.params.size(); i++) {
-			if (this.domains.get(i) == null && !this.exists) {
-				fail(String.format("TLC checks \\AA only if the antecedent of its body contains a conjunct %s "
-						+ "\\in S for a finite set S.", this.params.get(i).getName()));
+			if (!this.exists && this.closed.get(i) == null) {
+				fail(String.format("TLC checks \\AA %s only if an antecedent contains a conjunct [](%s \\in S) "
+						+ "for a finite set S.", this.params.get(i).getName(), this.params.get(i).getName()));
 			}
 		}
 	}
 
-	private Context implCon;
-
-	/** Finds A => B in f, expanding operator definitions. */
-	private OpApplNode implication(final ExprNode f, final Context c) {
-		if (!(f instanceof OpApplNode)) {
-			return null;
+	/**
+	 * [](\EE x : F) and [](P => \EE x : F), P a state predicate: every suffix of a
+	 * behavior that starts in a P-state satisfies \EE x : F. Suffixes of the
+	 * spec's behaviors are its behaviors from reachable states (its liveness is a
+	 * property of suffixes, as fairness is), so the checker checks \EE x : F from
+	 * every reachable P-state.
+	 */
+	private ExprNode fromReachable(final ExprNode e, final Context c) {
+		this.startCon = c;
+		ExprNode x = e;
+		Context cx = c;
+		for (OpDefNode odn; (odn = definition(x)) != null || opcode(x) == ToolGlobals.OPCODE_nop;) {
+			if (odn != null) {
+				cx = this.tool.getOpContext(odn, ((OpApplNode) x).getArgs(), cx, false);
+				x = odn.getBody();
+			} else {
+				x = arg(x, 0);
+			}
 		}
-		final OpApplNode appl = (OpApplNode) f;
-		final SymbolNode op = appl.getOperator();
-		final int opcode = BuiltInOPs.getOpCode(op.getName());
-		if (opcode == ToolGlobals.OPCODE_implies) {
-			this.implCon = c;
-			return appl;
+		if (opcode(x) != ToolGlobals.OPCODE_box) {
+			return e;
 		}
-		if (opcode == ToolGlobals.OPCODE_nop) {
-			return implication((ExprNode) appl.getArgs()[0], c);
+		ExprNode inner = arg(x, 0);
+		Context ci = cx;
+		Formula start = null;
+		while (true) {
+			final OpDefNode odn = definition(inner);
+			if (odn != null && containsQuantifier(inner)) {
+				ci = this.tool.getOpContext(odn, ((OpApplNode) inner).getArgs(), ci, false);
+				inner = odn.getBody();
+			} else if (opcode(inner) == ToolGlobals.OPCODE_nop) {
+				inner = arg(inner, 0);
+			} else if (opcode(inner) == ToolGlobals.OPCODE_implies && start == null
+					&& !containsQuantifier(arg(inner, 0))
+					&& this.tool.getLevelBound(arg(inner, 0), ci, this.tool.getId()) <= 1) {
+				start = new Formula(arg(inner, 0), ci);
+				inner = arg(inner, 1);
+			} else {
+				break;
+			}
 		}
-		if (opcode == 0 && op.getKind() == ASTConstants.UserDefinedOpKind && ((OpDefNode) op).getBody() != null
-				&& !((OpDefNode) op).getInRecursive()) {
-			return implication(((OpDefNode) op).getBody(),
-					this.tool.getOpContext((OpDefNode) op, appl.getArgs(), c, false));
+		if (opcode(inner) != ToolGlobals.OPCODE_te) {
+			return e;
 		}
-		return null;
+		this.fromReachable = true;
+		this.start = start;
+		this.startCon = ci;
+		return inner;
 	}
 
-	private Context bind(final OpApplNode q, Context c) {
-		for (final FormalParamNode x : q.getUnbdedQuantSymbols()) {
-			final Binding b = new Binding();
-			this.bindings.add(b);
-			this.params.add(x);
-			this.domains.add(null);
-			c = c.cons(x, b);
-		}
-		return c;
-	}
+	private Context startCon;
+	private boolean fromReachable;
+	private Formula start;
 
 	private void fail(final String reason) {
-		Assert.fail(EC.TLC_LIVE_CANNOT_HANDLE_FORMULA, this.quant + "\n" + reason);
+		Assert.fail(EC.TLC_LIVE_CANNOT_HANDLE_FORMULA, this.root + "\n" + reason);
 	}
 
-	private int level(final ExprNode e, final Context c) {
-		return this.tool.getLevelBound(e, c, this.tool.getId());
-	}
-
-	private static int opcode(final ExprNode e) {
+	private static int opcode(final SemanticNode e) {
 		return e instanceof OpApplNode ? BuiltInOPs.getOpCode(((OpApplNode) e).getOperator().getName()) : -1;
 	}
 
@@ -218,86 +205,201 @@ public final class TemporalQuantifierChecker {
 		return (ExprNode) ((OpApplNode) e).getArgs()[i];
 	}
 
-	private void split(final ExprNode expr, final Context c, final Part part) {
-		if (expr instanceof OpApplNode) {
-			final OpApplNode appl = (OpApplNode) expr;
-			final SymbolNode op = appl.getOperator();
-			final int opcode = opcode(expr);
-			if (opcode == 0 && op.getKind() == ASTConstants.UserDefinedOpKind) {
-				final OpDefNode odn = (OpDefNode) op;
-				if (odn.getBody() != null && !odn.getInRecursive()
-						&& (level(expr, c) > 1 || isSplittable(odn.getBody()))) {
-					split(odn.getBody(), this.tool.getOpContext(odn, appl.getArgs(), c, false), part);
-					return;
-				}
-			}
-			switch (opcode) {
-			case ToolGlobals.OPCODE_cl:
-			case ToolGlobals.OPCODE_land:
-				for (final Object a : appl.getArgs()) {
-					split((ExprNode) a, c, part);
-				}
-				return;
-			case ToolGlobals.OPCODE_nop:
-				split(arg(expr, 0), c, part);
-				return;
-			case ToolGlobals.OPCODE_te:
-			case ToolGlobals.OPCODE_tf:
-				// Prenex form: \EE x : (P /\ \EE y : Q) equals \EE x, y : P /\ Q because y is
-				// not free in P. Same for \AA in the consequent.
-				if ((opcode == ToolGlobals.OPCODE_te) == this.exists) {
-					split(arg(expr, 0), bind(appl, c), part);
-					return;
-				}
-				fail("TLC does not check alternating \\EE and \\AA.");
-				return;
-			case ToolGlobals.OPCODE_box: {
-				final ExprNode a = arg(expr, 0);
-				if (opcode(a) == ToolGlobals.OPCODE_sa) {
-					part.steps.add(new Formula(a, c));
-					return;
-				}
-				if (opcode(a) == ToolGlobals.OPCODE_diamond && level(arg(a, 0), c) <= 2) {
-					part.live.add(new Cond(AE, arg(a, 0), null, c));
-					return;
-				}
-				if (level(a, c) <= 1) {
-					part.always.add(new Formula(a, c));
-					return;
-				}
-				break;
-			}
-			case ToolGlobals.OPCODE_diamond: {
-				final ExprNode a = arg(expr, 0);
-				if (opcode(a) == ToolGlobals.OPCODE_box && level(arg(a, 0), c) <= 2) {
-					part.live.add(new Cond(EA, arg(a, 0), null, c));
-					return;
-				}
-				break;
-			}
-			case ToolGlobals.OPCODE_wf:
-			case ToolGlobals.OPCODE_sf:
-				part.live.add(new Cond(opcode == ToolGlobals.OPCODE_wf ? WF : SF, arg(expr, 1), arg(expr, 0), c));
-				return;
-			case ToolGlobals.OPCODE_in: {
-				final int i = boundIndex(arg(expr, 0), c);
-				if (i >= 0 && this.domains.get(i) == null) {
-					final Value set = (Value) this.tool.eval(arg(expr, 1), c, TLCState.Empty);
-					if (set instanceof Enumerable && set.isFinite()) {
-						this.domains.set(i, elements(set));
-					}
-				}
-				break;
-			}
-			default:
-				break;
+	private static OpDefNode definition(final ExprNode e) {
+		if (e instanceof OpApplNode && opcode(e) == 0) {
+			final SymbolNode op = ((OpApplNode) e).getOperator();
+			if (op.getKind() == ASTConstants.UserDefinedOpKind && ((OpDefNode) op).getBody() != null
+					&& !((OpDefNode) op).getInRecursive()) {
+				return (OpDefNode) op;
 			}
 		}
-		if (level(expr, c) > 1) {
-			fail("TLC checks a body only if it is a conjunction of state predicates, [][A]_v, []P, WF, SF, "
-					+ "[]<>P and <>[]P, but it contains:\n" + expr);
+		return null;
+	}
+
+	/** @return true iff e contains \EE or \AA, possibly in operator definitions. */
+	public static boolean containsQuantifier(final SemanticNode e) {
+		return containsQuantifier(e, Collections.newSetFromMap(new IdentityHashMap<>()));
+	}
+
+	private static boolean containsQuantifier(final SemanticNode e, final Set<SemanticNode> seen) {
+		if (e == null || !seen.add(e)) {
+			return false;
 		}
-		part.inits.add(new Formula(expr, c));
+		final int opcode = opcode(e);
+		if (opcode == ToolGlobals.OPCODE_te || opcode == ToolGlobals.OPCODE_tf) {
+			return true;
+		}
+		if (e instanceof OpApplNode) {
+			final SymbolNode op = ((OpApplNode) e).getOperator();
+			if (op instanceof OpDefNode && ((OpDefNode) op).getBody() != null
+					&& containsQuantifier(((OpDefNode) op).getBody(), seen)) {
+				return true;
+			}
+			for (final ExprOrOpArgNode a : ((OpApplNode) e).getArgs()) {
+				if (containsQuantifier(a, seen)) {
+					return true;
+				}
+			}
+		} else if (e instanceof LetInNode) {
+			return containsQuantifier(((LetInNode) e).getBody(), seen);
+		}
+		return false;
+	}
+
+	/**
+	 * Converts e to a formula tree, hoisting quantifiers.
+	 *
+	 * @param pos      e occurs positively
+	 * @param inAlways e occurs under an effective []
+	 * @param inEvent  e occurs under an effective <>
+	 * @param chain    e is reached from the property through /\, antecedents of
+	 *                 => and [] only (for finding x \in S)
+	 * @param boxed    a [] is on that chain
+	 */
+	private LiveExprNode convert(final ExprNode e, final Context c, final boolean pos, final boolean inAlways,
+			final boolean inEvent, final boolean chain, final boolean boxed) {
+		if (!containsQuantifier(e)) {
+			if (this.exists != null) {
+				if (chain) {
+					scanDomain(e, c, pos, boxed);
+				}
+				this.leaves.add(new Formula(e, c));
+			}
+			return QuantifiedFormula.of(this.tool, e, c);
+		}
+		final OpDefNode odn = definition(e);
+		if (odn != null) {
+			return convert(odn.getBody(), this.tool.getOpContext(odn, ((OpApplNode) e).getArgs(), c, false), pos,
+					inAlways, inEvent, chain, boxed);
+		}
+		switch (opcode(e)) {
+		case ToolGlobals.OPCODE_nop:
+			return convert(arg(e, 0), c, pos, inAlways, inEvent, chain, boxed);
+		case ToolGlobals.OPCODE_te:
+		case ToolGlobals.OPCODE_tf: {
+			final boolean effExists = (opcode(e) == ToolGlobals.OPCODE_te) == pos;
+			if (this.exists == null) {
+				this.exists = effExists;
+			} else if (this.exists != effExists) {
+				fail("TLC does not check properties that need both \\EE and \\AA.");
+			}
+			if (effExists && inAlways) {
+				fail("TLC does not check \\EE under [] (or \\AA under <>): the values of the hidden variables "
+						+ "would depend on the suffix.");
+			}
+			if (!effExists && inEvent) {
+				fail("TLC does not check \\AA under <> (or \\EE under []).");
+			}
+			Context c1 = c;
+			for (final FormalParamNode x : ((OpApplNode) e).getUnbdedQuantSymbols()) {
+				final Binding b = new Binding();
+				this.bindings.add(b);
+				this.params.add(x);
+				this.closed.add(null);
+				this.open.add(null);
+				c1 = c1.cons(x, b);
+			}
+			return convert(arg(e, 0), c1, pos, inAlways, inEvent, chain, boxed);
+		}
+		case ToolGlobals.OPCODE_cl:
+		case ToolGlobals.OPCODE_land: {
+			LiveExprNode res = null;
+			for (final ExprOrOpArgNode a : ((OpApplNode) e).getArgs()) {
+				final LiveExprNode x = convert((ExprNode) a, c, pos, inAlways, inEvent, chain, boxed);
+				res = res == null ? x : QuantifiedFormula.and(res, x);
+			}
+			return res;
+		}
+		case ToolGlobals.OPCODE_dl:
+		case ToolGlobals.OPCODE_lor: {
+			LiveExprNode res = null;
+			for (final ExprOrOpArgNode a : ((OpApplNode) e).getArgs()) {
+				final LiveExprNode x = convert((ExprNode) a, c, pos, inAlways, inEvent, false, boxed);
+				res = res == null ? x : QuantifiedFormula.or(res, x);
+			}
+			return res;
+		}
+		case ToolGlobals.OPCODE_lnot:
+			return QuantifiedFormula.not(convert(arg(e, 0), c, !pos, inAlways, inEvent, false, boxed));
+		case ToolGlobals.OPCODE_implies:
+			return QuantifiedFormula.or(
+					QuantifiedFormula.not(convert(arg(e, 0), c, !pos, inAlways, inEvent, chain, boxed)),
+					convert(arg(e, 1), c, pos, inAlways, inEvent, false, boxed));
+		case ToolGlobals.OPCODE_box:
+			return QuantifiedFormula.always(convert(arg(e, 0), c, pos, inAlways || pos, inEvent || !pos, chain, true));
+		case ToolGlobals.OPCODE_diamond:
+			return QuantifiedFormula
+					.eventually(convert(arg(e, 0), c, pos, inAlways || !pos, inEvent || pos, false, boxed));
+		case ToolGlobals.OPCODE_leadto: {
+			// a ~> b == [](~a \/ <>b)
+			final LiveExprNode a = convert(arg(e, 0), c, !pos, true, true, false, boxed);
+			final LiveExprNode b = convert(arg(e, 1), c, pos, true, true, false, boxed);
+			return QuantifiedFormula
+					.always(QuantifiedFormula.or(QuantifiedFormula.not(a), QuantifiedFormula.eventually(b)));
+		}
+		default:
+			fail("TLC cannot move the temporal quantifiers out of:\n" + e);
+			return null;
+		}
+	}
+
+	/** Records x \in S found through /\, => antecedents and [] in a quantifier-free formula. */
+	private void scanDomain(final ExprNode e, final Context c, final boolean pos, final boolean boxed) {
+		final OpDefNode odn = definition(e);
+		if (odn != null && this.tool.getLevelBound(e, c, this.tool.getId()) > 0) {
+			scanDomain(odn.getBody(), this.tool.getOpContext(odn, ((OpApplNode) e).getArgs(), c, false), pos, boxed);
+			return;
+		}
+		switch (opcode(e)) {
+		case ToolGlobals.OPCODE_cl:
+		case ToolGlobals.OPCODE_land:
+			for (final ExprOrOpArgNode a : ((OpApplNode) e).getArgs()) {
+				scanDomain((ExprNode) a, c, pos, boxed);
+			}
+			return;
+		case ToolGlobals.OPCODE_nop:
+			scanDomain(arg(e, 0), c, pos, boxed);
+			return;
+		case ToolGlobals.OPCODE_implies:
+			scanDomain(arg(e, 0), c, !pos, boxed);
+			return;
+		case ToolGlobals.OPCODE_box:
+			scanDomain(arg(e, 0), c, pos, true);
+			return;
+		case ToolGlobals.OPCODE_in: {
+			final int i = boundIndex(arg(e, 0), c);
+			if (i < 0 || pos != this.exists) {
+				return;
+			}
+			final Value set;
+			try {
+				set = (Value) this.tool.eval(arg(e, 1), c, TLCState.Empty);
+			} catch (TLCRuntimeException | EvalException ex) {
+				return;
+			}
+			if (!(set instanceof Enumerable) || !set.isFinite()) {
+				return;
+			}
+			final Set<Value> vals = new LinkedHashSet<>(Arrays.asList(elements(set)));
+			if (boxed) {
+				this.closed.set(i, intersect(this.closed.get(i), vals));
+			} else {
+				this.open.set(i, intersect(this.open.get(i), vals));
+			}
+			return;
+		}
+		default:
+			return;
+		}
+	}
+
+	private static Set<Value> intersect(final Set<Value> a, final Set<Value> b) {
+		if (a == null) {
+			return b;
+		}
+		final Set<Value> res = new LinkedHashSet<>(a);
+		res.retainAll(b);
+		return res;
 	}
 
 	private static Value[] elements(final Value set) {
@@ -307,11 +409,6 @@ public final class TemporalQuantifierChecker {
 			res[j] = vv.elementAt(j);
 		}
 		return res;
-	}
-
-	private static boolean isSplittable(final ExprNode body) {
-		final int opcode = opcode(body);
-		return opcode == ToolGlobals.OPCODE_cl || opcode == ToolGlobals.OPCODE_land || opcode == ToolGlobals.OPCODE_in;
 	}
 
 	/** @return i if expr denotes the i-th hidden variable, and -1 otherwise. */
@@ -332,95 +429,63 @@ public final class TemporalQuantifierChecker {
 	}
 
 	// ---------------------------------------------------------------------
-	// Domain inference (\EE only): x = e, x' = e and x' \in S in the body.
+	// Values of hidden variables of \EE without [](x \in S): x = e, x' = e, x' \in S.
 
-	private void collectAssigns(final ExprNode expr, final Context c, final boolean primed, final int depth) {
+	private final List<Formula> assigns = new ArrayList<>();
+
+	private void collectAssigns(final ExprNode expr, final Context c, final int depth) {
 		if (depth > 64) {
 			return;
 		}
 		if (expr instanceof LetInNode) {
-			collectAssigns(((LetInNode) expr).getBody(), c, primed, depth + 1);
+			collectAssigns(((LetInNode) expr).getBody(), c, depth + 1);
 			return;
 		}
 		if (!(expr instanceof OpApplNode)) {
 			return;
 		}
-		final OpApplNode appl = (OpApplNode) expr;
 		final int opcode = opcode(expr);
-		if (opcode == ToolGlobals.OPCODE_eq || opcode == ToolGlobals.OPCODE_in) {
-			ExprNode lhs = arg(expr, 0);
-			boolean isPrimed = false;
-			if (opcode(lhs) == ToolGlobals.OPCODE_prime) {
-				lhs = arg(lhs, 0);
-				isPrimed = true;
-			}
-			final int i = boundIndex(lhs, c);
-			if (i >= 0 && isPrimed == primed) {
-				(primed ? this.stepAssigns : this.initAssigns).add(new Formula(expr, c));
-				this.assignTargets.add(new int[] { primed ? 1 : 0, i });
-			}
+		if ((opcode == ToolGlobals.OPCODE_eq || opcode == ToolGlobals.OPCODE_in) && targetOf(expr, c) >= 0) {
+			this.assigns.add(new Formula(expr, c));
 		}
-		final SymbolNode op = appl.getOperator();
-		if (opcode == 0 && op.getKind() == ASTConstants.UserDefinedOpKind && ((OpDefNode) op).getBody() != null
-				&& !((OpDefNode) op).getInRecursive()) {
-			collectAssigns(((OpDefNode) op).getBody(),
-					this.tool.getOpContext((OpDefNode) op, appl.getArgs(), c, false), primed, depth + 1);
+		final OpDefNode odn = definition(expr);
+		if (odn != null) {
+			collectAssigns(odn.getBody(), this.tool.getOpContext(odn, ((OpApplNode) expr).getArgs(), c, false),
+					depth + 1);
 		}
-		for (final Object a : appl.getArgs()) {
+		for (final ExprOrOpArgNode a : ((OpApplNode) expr).getArgs()) {
 			if (a instanceof ExprNode) {
-				collectAssigns((ExprNode) a, c, primed, depth + 1);
+				collectAssigns((ExprNode) a, c, depth + 1);
 			}
 		}
 	}
 
-	private int targetOf(final Formula f) {
-		final ExprNode lhs = opcode(arg(f.expr, 0)) == ToolGlobals.OPCODE_prime ? arg(arg(f.expr, 0), 0)
-				: arg(f.expr, 0);
-		return boundIndex(lhs, f.con);
+	private int targetOf(final ExprNode eq, final Context c) {
+		ExprNode lhs = arg(eq, 0);
+		if (opcode(lhs) == ToolGlobals.OPCODE_prime) {
+			lhs = arg(lhs, 0);
+		}
+		return boundIndex(lhs, c);
 	}
 
 	private static final int MAX_INFERRED = 1_000;
 
-	/** Infers the domains of hidden variables without xi \in S on the state graph. */
 	private void inferDomains(final Graph g) {
 		final int n = this.params.size();
 		final List<Set<Value>> vals = new ArrayList<>();
 		boolean needed = false;
 		for (int i = 0; i < n; i++) {
-			if (this.domains.get(i) == null) {
-				needed = true;
-				vals.add(new LinkedHashSet<>());
+			if (this.closed.get(i) != null) {
+				vals.add(new LinkedHashSet<>(this.closed.get(i)));
 			} else {
-				vals.add(new LinkedHashSet<>(Arrays.asList(this.domains.get(i))));
+				needed = true;
+				vals.add(this.open.get(i) == null ? new LinkedHashSet<>() : new LinkedHashSet<>(this.open.get(i)));
 			}
 		}
-		if (!needed) {
-			return;
-		}
-		for (final Formula f : this.body.inits) {
-			collectAssigns(f.expr, f.con, false, 0);
-		}
-		for (final Formula f : this.body.steps) {
-			collectAssigns(f.expr, f.con, true, 0);
-		}
-		for (int i = 0; i < n; i++) {
-			if (this.domains.get(i) == null && !hasAssign(i)) {
-				fail(String.format("TLC cannot determine the values of %s: its initial predicate has no conjunct "
-						+ "%s \\in S or %s = e, or its actions no %s' = e or %s' \\in S.", this.params.get(i).getName(),
-						this.params.get(i).getName(), this.params.get(i).getName(), this.params.get(i).getName(),
-						this.params.get(i).getName()));
+		if (needed) {
+			for (final Formula f : this.leaves) {
+				collectAssigns(f.expr, f.con, 0);
 			}
-		}
-		{
-			for (final long s0 : g.inits) {
-				for (final Value[] t : product(bootstrap(vals))) {
-					bindState(t, g.states.get(s0));
-					for (final Formula f : this.initAssigns) {
-						addValues(vals, f, g.states.get(s0), TLCState.Empty);
-					}
-				}
-			}
-			// Evaluate each tuple of values once, until no new value appears.
 			final Set<List<Value>> done = new HashSet<>();
 			boolean changed = true;
 			while (changed) {
@@ -436,8 +501,8 @@ public final class TemporalQuantifierChecker {
 					for (final Edge edge : e.getValue()) {
 						final TLCState s1 = edge.to == e.getKey() ? s.copy() : g.states.get(edge.to);
 						for (final Value[] t : todo) {
-							bindState(t, s);
-							for (final Formula f : this.stepAssigns) {
+							bindStep(t, s, t, s1);
+							for (final Formula f : this.assigns) {
 								changed |= addValues(vals, f, s, s1);
 							}
 						}
@@ -445,42 +510,26 @@ public final class TemporalQuantifierChecker {
 				}
 			}
 		}
+		this.domains = new ArrayList<>();
 		for (int i = 0; i < n; i++) {
-			if (this.domains.get(i) == null && vals.get(i).isEmpty()) {
-				fail(String.format("TLC cannot determine the values of %s; add a conjunct %s \\in S to the "
-						+ "initial predicate.", this.params.get(i).getName(), this.params.get(i).getName()));
+			if (vals.get(i).isEmpty()) {
+				fail(String.format("TLC cannot determine the values of %s; add a conjunct [](%s \\in S).",
+						this.params.get(i).getName(), this.params.get(i).getName()));
 			}
-			if (this.domains.get(i) == null) {
-				this.domains.set(i, vals.get(i).toArray(new Value[0]));
-			}
+			this.domains.add(new ArrayList<>(vals.get(i)));
 		}
-	}
-
-	private boolean hasAssign(final int i) {
-		for (final Formula f : this.initAssigns) {
-			if (targetOf(f) == i) {
-				return true;
-			}
-		}
-		for (final Formula f : this.stepAssigns) {
-			if (targetOf(f) == i) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	private boolean addValues(final List<Set<Value>> vals, final Formula f, final TLCState s, final TLCState s1) {
-		final int i = targetOf(f);
-		if (this.domains.get(i) != null) {
+		final int i = targetOf(f.expr, f.con);
+		if (this.closed.get(i) != null) {
 			return false;
 		}
 		final Value rhs;
 		try {
 			rhs = (Value) this.tool.eval(arg(f.expr, 1), f.con, s, s1, EvalControl.Clear);
 		} catch (TLCRuntimeException | EvalException | NullPointerException e) {
-			// E.g. x' = Head(q) where the action requires q # <<>>. A missing candidate can
-			// only make TLC report a violation of \EE, never miss one.
+			// E.g. x' = Head(q) where the action requires q # <<>>.
 			return false;
 		}
 		boolean changed = false;
@@ -492,13 +541,12 @@ public final class TemporalQuantifierChecker {
 			}
 		}
 		if (vals.get(i).size() > MAX_INFERRED) {
-			fail(String.format("%s takes more than %d values; add a conjunct %s \\in S for a finite set S.",
+			fail(String.format("%s takes more than %d values; add a conjunct [](%s \\in S) for a finite set S.",
 					this.params.get(i).getName(), MAX_INFERRED, this.params.get(i).getName()));
 		}
 		return changed;
 	}
 
-	/** Unknown domains become {null}, so that the other variables can be enumerated. */
 	private static List<List<Value>> bootstrap(final List<Set<Value>> vals) {
 		final List<List<Value>> res = new ArrayList<>();
 		for (final Set<Value> v : vals) {
@@ -507,7 +555,7 @@ public final class TemporalQuantifierChecker {
 		return res;
 	}
 
-	private static List<Value[]> product(final List<? extends Iterable<Value>> sets) {
+	private static List<Value[]> product(final List<? extends List<Value>> sets) {
 		List<Value[]> res = new ArrayList<>();
 		res.add(new Value[sets.size()]);
 		for (int i = 0; i < sets.size(); i++) {
@@ -527,7 +575,8 @@ public final class TemporalQuantifierChecker {
 	// ---------------------------------------------------------------------
 	// Evaluation.
 
-	private Value[][] cands; // candidate tuples
+	private List<List<Value>> domains;
+	private Value[][] cands;
 
 	private void bindState(final Value[] t, final TLCState s) {
 		for (int i = 0; i < this.bindings.size(); i++) {
@@ -544,178 +593,74 @@ public final class TemporalQuantifierChecker {
 		for (int i = 0; i < this.bindings.size(); i++) {
 			final Binding b = this.bindings.get(i);
 			b.cur = t[i];
-			b.next = t1[i];
+			b.next = t1 == null ? null : t1[i];
 			b.curState = s;
 			b.nextState = s1;
 			b.enabled = false;
 		}
 	}
 
-	private boolean isTrue(final ExprNode e, final Context c, final TLCState s0, final TLCState s1) {
-		final IValue val = this.tool.eval(e, c, s0, s1, EvalControl.Clear);
-		if (!(val instanceof IBoolValue)) {
-			Assert.fail(EC.TLC_EXPECTED_VALUE, new String[] { "boolean", e.toString() });
-		}
-		return ((IBoolValue) val).getVal();
-	}
+	/** ENABLED: every candidate tuple as the next values. */
+	private final EnabledChoices.Choices choices = new EnabledChoices.Choices() {
+		private Value[] savedNext;
+		private boolean savedEnabled;
 
-	private boolean initHolds(final Part p, final TLCState s, final int t) {
+		@Override
+		public int size() {
+			return cands.length;
+		}
+
+		@Override
+		public void select(final int i) {
+			if (this.savedNext == null) {
+				this.savedNext = new Value[bindings.size()];
+				for (int j = 0; j < bindings.size(); j++) {
+					this.savedNext[j] = bindings.get(j).next;
+				}
+				this.savedEnabled = !bindings.isEmpty() && bindings.get(0).enabled;
+			}
+			for (int j = 0; j < bindings.size(); j++) {
+				bindings.get(j).next = cands[i][j];
+				bindings.get(j).enabled = true;
+			}
+		}
+
+		@Override
+		public void done() {
+			if (this.savedNext == null) {
+				return;
+			}
+			for (int j = 0; j < bindings.size(); j++) {
+				bindings.get(j).next = this.savedNext[j];
+				bindings.get(j).enabled = this.savedEnabled;
+			}
+			this.savedNext = null;
+		}
+	};
+
+	/** States of the hidden automaton: candidate tuple t and tableau node k, as t * K + k. */
+	private int K;
+
+	private boolean stateOk(final Acceptor acc, final int k, final TLCState s, final int t) {
 		bindState(this.cands[t], s);
-		for (final Formula f : p.inits) {
-			if (!isTrue(f.expr, f.con, s, TLCState.Empty)) {
-				return false;
-			}
-		}
-		return alwaysHolds(p, s, t);
+		return acc.stateOk(this.tool, k, s);
 	}
 
-	private boolean alwaysHolds(final Part p, final TLCState s, final int t) {
-		bindState(this.cands[t], s);
-		for (final Formula f : p.always) {
-			if (!isTrue(f.expr, f.con, s, TLCState.Empty)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/** s1 must be a distinct object from s, also for stuttering steps. */
-	private boolean stepHolds(final Part p, final TLCState s, final int t, final TLCState s1, final int t1) {
-		if (!alwaysHolds(p, s1, t1)) {
-			return false;
-		}
-		bindStep(this.cands[t], s, this.cands[t1], s1);
-		for (final Formula f : p.steps) {
-			if (!isTrue(f.expr, f.con, s, s1)) {
-				return false;
-			}
-		}
-		return true;
-	}
-
-	/** <<act>>_sub on the step (or act alone if sub is null). */
-	private boolean angle(final ExprNode act, final ExprNode sub, final Context c, final TLCState s,
-			final TLCState s1) {
-		if (sub != null) {
-			final IValue v0 = this.tool.eval(sub, c, s, TLCState.Empty, EvalControl.Clear);
-			final IValue v1 = this.tool.eval(sub, c, s1, TLCState.Empty, EvalControl.Clear);
-			if (v0.equals(v1)) {
-				return false;
-			}
-		}
-		return isTrue(act, c, s, s1);
-	}
-
-	private final Map<Long, Boolean> enabledCache = new HashMap<>();
-
-	/** ENABLED <<act>>_sub at (s, t), with the hidden variables' next values ranging over the candidates. */
-	private boolean witnessEnabled(final int condIdx, final Cond cond, final TLCState s, final int t) {
-		final long key = ((s.fingerPrint() * 31 + t) * 131 + condIdx);
-		final Boolean cached = this.enabledCache.get(key);
-		if (cached != null) {
-			return cached;
-		}
-		boolean res = false;
-		for (int t1 = 0; t1 < this.cands.length && !res; t1++) {
-			for (int i = 0; i < this.bindings.size(); i++) {
-				final Binding b = this.bindings.get(i);
-				b.cur = this.cands[t][i];
-				b.next = this.cands[t1][i];
-				b.curState = s;
-				b.nextState = null;
-				b.enabled = true;
-			}
-			res = this.tool.enabled(cond.act, Context.branch(cond.con), s, TLCStateFun.Empty, cond.sub,
-					IActionItemList.CHANGED) != null;
-		}
-		this.enabledCache.put(key, res);
-		return res;
-	}
-
-	/**
-	 * Events of the liveness conditions on the step (s, t) -> (s1, t1): bit 2j is
-	 * the "good" event of condition j (WF: ~ENABLED or <<C>>_v, SF: <<C>>_v,
-	 * []<>X: X), bit 2j+1 the "bad" one (SF: ENABLED, <>[]X: ~X).
-	 */
-	private long events(final List<Cond> conds, final int offset, final TLCState s, final int t, final TLCState s1,
+	/** s1 is distinct from s, also for stuttering steps. */
+	private boolean stepOk(final Acceptor acc, final int k, final TLCState s, final int t, final TLCState s1,
 			final int t1) {
-		long f = 0;
-		for (int j = 0; j < conds.size(); j++) {
-			final Cond c = conds.get(j);
-			final int bit = 2 * (offset + j);
-			switch (c.kind) {
-			case WF:
-				if (!witnessEnabled(offset + j, c, s, t) || stepAngle(c, s, t, s1, t1)) {
-					f |= 1L << bit;
-				}
-				break;
-			case SF:
-				if (stepAngle(c, s, t, s1, t1)) {
-					f |= 1L << bit;
-				}
-				if (witnessEnabled(offset + j, c, s, t)) {
-					f |= 1L << (bit + 1);
-				}
-				break;
-			case AE:
-				if (holdsX(c, s, t, s1, t1)) {
-					f |= 1L << bit;
-				}
-				break;
-			default: // EA
-				if (!holdsX(c, s, t, s1, t1)) {
-					f |= 1L << (bit + 1);
-				}
-				break;
-			}
-		}
-		return f;
-	}
-
-	private boolean stepAngle(final Cond c, final TLCState s, final int t, final TLCState s1, final int t1) {
 		bindStep(this.cands[t], s, this.cands[t1], s1);
-		return angle(c.act, c.sub, c.con, s, s1);
+		return acc.stepOk(this.tool, k, s, s1);
 	}
 
-	private boolean holdsX(final Cond c, final TLCState s, final int t, final TLCState s1, final int t1) {
-		if (level(c.act, c.con) <= 1) {
-			bindState(this.cands[t], s);
-			return isTrue(c.act, c.con, s, TLCState.Empty);
-		}
+	private long events(final Acceptor acc, final int k, final TLCState s, final int t, final TLCState s1,
+			final int t1) {
 		bindStep(this.cands[t], s, this.cands[t1], s1);
-		return isTrue(c.act, c.con, s, s1);
-	}
-
-	/** @return true iff a run whose cycle sees the events f satisfies all conditions. */
-	private static boolean accepts(final List<Cond> conds, final int offset, final long f) {
-		for (int j = 0; j < conds.size(); j++) {
-			final int bit = 2 * (offset + j);
-			final boolean good = (f & (1L << bit)) != 0;
-			final boolean bad = (f & (1L << (bit + 1))) != 0;
-			switch (conds.get(j).kind) {
-			case WF:
-			case AE:
-				if (!good) {
-					return false;
-				}
-				break;
-			case SF:
-				if (!good && bad) {
-					return false;
-				}
-				break;
-			default: // EA
-				if (bad) {
-					return false;
-				}
-				break;
-			}
-		}
-		return true;
+		return acc.events(this.tool, k, s, s1, 0);
 	}
 
 	// ---------------------------------------------------------------------
-	// The state graph and the fairness of the specification.
+	// The state graph.
 
 	private static final class Edge {
 		final long to;
@@ -731,6 +676,7 @@ public final class TemporalQuantifierChecker {
 		final Map<Long, TLCState> states = new HashMap<>();
 		final Map<Long, List<Edge>> succ = new HashMap<>();
 		final List<Long> inits = new ArrayList<>();
+		final List<Long> order = new ArrayList<>(); // breadth-first
 	}
 
 	private Graph buildGraph() {
@@ -747,6 +693,7 @@ public final class TemporalQuantifierChecker {
 		final Action[] actions = this.tool.getActions();
 		while (!queue.isEmpty()) {
 			final long fp = queue.poll();
+			g.order.add(fp);
 			final TLCState s = g.states.get(fp);
 			final List<Edge> edges = new ArrayList<>();
 			final Set<Long> seen = new HashSet<>();
@@ -773,82 +720,19 @@ public final class TemporalQuantifierChecker {
 		return g;
 	}
 
-	private final List<Cond> specFairness = new ArrayList<>();
-
-	private void collectSpecFairness() {
+	/** The spec's liveness as a formula, TRUE if it has none. */
+	private LiveExprNode specLiveness() {
+		LiveExprNode res = QuantifiedFormula.truth();
 		for (final Action a : this.tool.getTemporals()) {
-			fairness((ExprNode) a.pred, a.con);
+			res = QuantifiedFormula.and(res, QuantifiedFormula.of(this.tool, (ExprNode) a.pred, a.con));
 		}
-	}
-
-	private void fairness(final ExprNode expr, final Context c) {
-		final int opcode = opcode(expr);
-		if (opcode == ToolGlobals.OPCODE_wf || opcode == ToolGlobals.OPCODE_sf) {
-			this.specFairness.add(new Cond(opcode == ToolGlobals.OPCODE_wf ? WF : SF, arg(expr, 1), arg(expr, 0), c));
-			return;
-		}
-		if (opcode == ToolGlobals.OPCODE_cl || opcode == ToolGlobals.OPCODE_land) {
-			for (final Object a : ((OpApplNode) expr).getArgs()) {
-				fairness((ExprNode) a, c);
-			}
-			return;
-		}
-		if (opcode == ToolGlobals.OPCODE_nop) {
-			fairness(arg(expr, 0), c);
-			return;
-		}
-		if (opcode == ToolGlobals.OPCODE_bf) {
-			final IContextEnumerator ctxs = this.tool.contexts((OpApplNode) expr, c, TLCState.Empty, TLCState.Empty,
-					EvalControl.Clear);
-			Context c1;
-			while ((c1 = ctxs.nextElement()) != null) {
-				fairness(arg(expr, 0), c1);
-			}
-			return;
-		}
-		if (opcode == 0 && expr instanceof OpApplNode) {
-			final SymbolNode op = ((OpApplNode) expr).getOperator();
-			if (op.getKind() == ASTConstants.UserDefinedOpKind && ((OpDefNode) op).getBody() != null) {
-				fairness(((OpDefNode) op).getBody(),
-						this.tool.getOpContext((OpDefNode) op, ((OpApplNode) expr).getArgs(), c, false));
-				return;
-			}
-		}
-		fail("TLC checks liveness under temporal quantifiers only if the fairness of the specification is a "
-				+ "conjunction of WF and SF, but it contains:\n" + expr);
-	}
-
-	/** Bits 3i, 3i+1, 3i+2: the step is <<A_i>>_v, A_i is enabled, A_i is disabled. */
-	private long specEvents(final TLCState s, final TLCState s1) {
-		long f = 0;
-		for (int i = 0; i < this.specFairness.size(); i++) {
-			final Cond c = this.specFairness.get(i);
-			if (angle(c.act, c.sub, c.con, s, s1)) {
-				f |= 1L << (3 * i);
-			}
-			final boolean en = this.tool.enabled(c.act, Context.branch(c.con), s, TLCStateFun.Empty, c.sub,
-					IActionItemList.CHANGED) != null;
-			f |= 1L << (3 * i + (en ? 1 : 2));
-		}
-		return f;
-	}
-
-	private boolean specAccepts(final long f) {
-		for (int i = 0; i < this.specFairness.size(); i++) {
-			final boolean took = (f & (1L << (3 * i))) != 0;
-			final boolean en = (f & (1L << (3 * i + 1))) != 0;
-			final boolean dis = (f & (1L << (3 * i + 2))) != 0;
-			if (this.specFairness.get(i).kind == WF ? !(took || dis) : !(took || !en)) {
-				return false;
-			}
-		}
-		return true;
+		return res;
 	}
 
 	// ---------------------------------------------------------------------
 	// \EE: subset construction and profiles.
 
-	/** Cells (v, v') of a letter or profile: the event sets of runs from v to v'. */
+	/** Cells (a, b) of a letter or profile: the event sets of runs from a to b. */
 	private static final class Profile {
 		final long[][] cells;
 		private final int hash;
@@ -883,54 +767,74 @@ public final class TemporalQuantifierChecker {
 		return res;
 	}
 
+	private Acceptor body; // M
+	private Acceptor spec; // the spec's liveness
 	private final Map<Long, Map<Long, Profile>> letters = new HashMap<>();
 
+	private int n() {
+		return this.cands.length * this.K;
+	}
+
+	/** Successors (automaton state, tuple) of automaton state a on the step s -> s1. */
+	private List<int[]> steps(final TLCState s, final int a, final TLCState s1) {
+		final int t = a / this.K, k = a % this.K;
+		final List<int[]> res = new ArrayList<>();
+		for (int t1 = 0; t1 < this.cands.length; t1++) {
+			if (!stepOk(this.body, k, s, t, s1, t1)) {
+				continue;
+			}
+			for (final int k1 : this.body.next(k)) {
+				if (stateOk(this.body, k1, s1, t1)) {
+					res.add(new int[] { t1 * this.K + k1, t1 });
+				}
+			}
+		}
+		return res;
+	}
+
 	/**
-	 * The letter of the spec step s -> s1: hidden runs from v to v' that take
-	 * steps changing only the hidden variables at s and then the step to s1.
+	 * The letter of the spec step s -> s1: runs from a to b that take steps
+	 * changing only the hidden variables at s and then the step to s1.
 	 */
 	private Profile letter(final Graph g, final long s, final long s1) {
-		final Map<Long, Profile> fromS = this.letters.computeIfAbsent(s, k -> new HashMap<>());
+		final Map<Long, Profile> fromS = this.letters.computeIfAbsent(s, x -> new HashMap<>());
 		Profile p = fromS.get(s1);
 		if (p != null) {
 			return p;
 		}
-		final int d = this.cands.length;
+		final int n = n();
 		final TLCState st = g.states.get(s);
 		final TLCState copy = st.copy();
 		final TLCState st1 = s == s1 ? copy : g.states.get(s1);
-		final List<Cond> conds = this.body.live;
-		final long[][] cells = new long[d * d][];
-		for (int a = 0; a < d; a++) {
-			// Steps at s that change only the hidden variables.
+		final long[][] cells = new long[n * n][];
+		for (int a = 0; a < n; a++) {
 			final Map<Integer, Set<Long>> reach = new HashMap<>();
 			final ArrayDeque<long[]> todo = new ArrayDeque<>();
-			reach.computeIfAbsent(a, k -> new HashSet<>()).add(0L);
+			reach.computeIfAbsent(a, x -> new HashSet<>()).add(0L);
 			todo.add(new long[] { a, 0L });
 			while (!todo.isEmpty()) {
-				final long[] n = todo.poll();
-				final int b = (int) n[0];
-				for (int b1 = 0; b1 < d; b1++) {
-					if (stepHolds(this.body, st, b, copy, b1)) {
-						final long f = n[1] | events(conds, 0, st, b, copy, b1);
-						if (reach.computeIfAbsent(b1, k -> new HashSet<>()).add(f)) {
-							todo.add(new long[] { b1, f });
-						}
+				final long[] cur = todo.poll();
+				final int b = (int) cur[0];
+				for (final int[] b1 : steps(st, b, copy)) {
+					final long f = cur[1] | events(this.body, b % this.K, st, b / this.K, copy, b1[1]);
+					if (reach.computeIfAbsent(b1[0], x -> new HashSet<>()).add(f)) {
+						todo.add(new long[] { b1[0], f });
 					}
 				}
 			}
-			for (int c = 0; c < d; c++) {
-				final Set<Long> cell = new HashSet<>();
-				for (final Map.Entry<Integer, Set<Long>> e : reach.entrySet()) {
-					final int b = e.getKey();
-					if (stepHolds(this.body, st, b, st1, c)) {
-						final long f = events(conds, 0, st, b, st1, c);
-						for (final long f0 : e.getValue()) {
-							cell.add(f0 | f);
-						}
+			final Map<Integer, Set<Long>> row = new HashMap<>();
+			for (final Map.Entry<Integer, Set<Long>> e : reach.entrySet()) {
+				final int b = e.getKey();
+				for (final int[] c : steps(st, b, st1)) {
+					final long f = events(this.body, b % this.K, st, b / this.K, st1, c[1]);
+					final Set<Long> cell = row.computeIfAbsent(c[0], x -> new HashSet<>());
+					for (final long f0 : e.getValue()) {
+						cell.add(f0 | f);
 					}
 				}
-				cells[a * d + c] = toArray(cell);
+			}
+			for (final Map.Entry<Integer, Set<Long>> e : row.entrySet()) {
+				cells[a * n + e.getKey()] = toArray(e.getValue());
 			}
 		}
 		p = new Profile(cells);
@@ -939,14 +843,14 @@ public final class TemporalQuantifierChecker {
 	}
 
 	private Profile compose(final Profile p, final Profile q) {
-		final int d = this.cands.length;
-		final long[][] cells = new long[d * d][];
-		for (int a = 0; a < d; a++) {
-			for (int c = 0; c < d; c++) {
+		final int n = n();
+		final long[][] cells = new long[n * n][];
+		for (int a = 0; a < n; a++) {
+			for (int c = 0; c < n; c++) {
 				Set<Long> cell = null;
-				for (int b = 0; b < d; b++) {
-					final long[] x = p.cells[a * d + b];
-					final long[] y = q.cells[b * d + c];
+				for (int b = 0; b < n; b++) {
+					final long[] x = p.cells[a * n + b];
+					final long[] y = q.cells[b * n + c];
 					if (x == null || y == null) {
 						continue;
 					}
@@ -954,23 +858,23 @@ public final class TemporalQuantifierChecker {
 						cell = new HashSet<>();
 					}
 					for (final long f : x) {
-						for (final long g : y) {
-							cell.add(f | g);
+						for (final long h : y) {
+							cell.add(f | h);
 						}
 					}
 				}
-				cells[a * d + c] = toArray(cell);
+				cells[a * n + c] = toArray(cell);
 			}
 		}
 		return new Profile(cells);
 	}
 
 	private BitSet post(final BitSet w, final Profile p) {
-		final int d = this.cands.length;
-		final BitSet res = new BitSet(d);
+		final int n = n();
+		final BitSet res = new BitSet(n);
 		for (int a = w.nextSetBit(0); a >= 0; a = w.nextSetBit(a + 1)) {
-			for (int c = 0; c < d; c++) {
-				if (p.cells[a * d + c] != null) {
+			for (int c = 0; c < n; c++) {
+				if (p.cells[a * n + c] != null) {
 					res.set(c);
 				}
 			}
@@ -978,9 +882,9 @@ public final class TemporalQuantifierChecker {
 		return res;
 	}
 
-	/** @return true iff some run from w accepts on the cycle whose profile is p, repeated forever. */
+	/** @return true iff some run from w is accepting on the cycle with profile p, repeated forever. */
 	private boolean cycleAccepts(final BitSet w, final Profile p) {
-		final int d = this.cands.length;
+		final int n = n();
 		final BitSet reach = (BitSet) w.clone();
 		BitSet frontier = (BitSet) w.clone();
 		while (!frontier.isEmpty()) {
@@ -990,22 +894,22 @@ public final class TemporalQuantifierChecker {
 			frontier = next;
 		}
 		for (int v = reach.nextSetBit(0); v >= 0; v = reach.nextSetBit(v + 1)) {
-			final Set<Long> seen = new HashSet<>();
+			final Set<List<Long>> seen = new HashSet<>();
 			final ArrayDeque<long[]> todo = new ArrayDeque<>();
 			todo.add(new long[] { v, 0L });
 			while (!todo.isEmpty()) {
-				final long[] n = todo.poll();
-				for (int u = 0; u < d; u++) {
-					final long[] cell = p.cells[(int) n[0] * d + u];
+				final long[] cur = todo.poll();
+				for (int u = 0; u < n; u++) {
+					final long[] cell = p.cells[(int) cur[0] * n + u];
 					if (cell == null) {
 						continue;
 					}
-					for (final long g : cell) {
-						final long f = n[1] | g;
-						if (u == v && accepts(this.body.live, 0, f)) {
+					for (final long h : cell) {
+						final long f = cur[1] | h;
+						if (u == v && this.body.accepts(f, 0)) {
 							return true;
 						}
-						if (seen.add(((long) u << 48) ^ f)) {
+						if (seen.add(Arrays.asList((long) u, f))) {
 							todo.add(new long[] { u, f });
 						}
 					}
@@ -1015,103 +919,135 @@ public final class TemporalQuantifierChecker {
 		return false;
 	}
 
+	/** A node of the subset construction: state, spec tableau node, witnesses. */
 	private static final class PNode {
 		final long state;
+		final int j;
 		final BitSet w;
 		final PNode parent;
 		final Action action;
 
-		PNode(final long state, final BitSet w, final PNode parent, final Action action) {
+		PNode(final long state, final int j, final BitSet w, final PNode parent, final Action action) {
 			this.state = state;
+			this.j = j;
 			this.w = w;
 			this.parent = parent;
 			this.action = action;
 		}
 	}
 
+	/** A closed-walk search node: state, spec tableau node, profile, spec events. */
 	private static final class CNode {
 		final long state;
+		final int j;
 		final Profile p;
-		final long spec;
+		final long ev;
 		final CNode parent;
 		final Action action;
 
-		CNode(final long state, final Profile p, final long spec, final CNode parent, final Action action) {
+		CNode(final long state, final int j, final Profile p, final long ev, final CNode parent, final Action action) {
 			this.state = state;
+			this.j = j;
 			this.p = p;
-			this.spec = spec;
+			this.ev = ev;
 			this.parent = parent;
 			this.action = action;
 		}
+
+		List<Object> key() {
+			return Arrays.asList(this.state, this.j, this.p, this.ev);
+		}
+	}
+
+	/** Steps {s1, j1, edge index, events} of the spec's product with its liveness tableau from (s, j). */
+	private List<long[]> specSteps(final Graph g, final long s, final int j) {
+		final List<long[]> res = new ArrayList<>();
+		final TLCState st = g.states.get(s);
+		int i = 0;
+		for (final Edge e : g.succ.get(s)) {
+			final TLCState st1 = e.to == s ? st.copy() : g.states.get(e.to);
+			if (this.spec.stepOk(this.tool, j, st, st1)) {
+				final long ev = this.spec.events(this.tool, j, st, st1, 0);
+				for (final int j1 : this.spec.next(j)) {
+					if (this.spec.stateOk(this.tool, j1, st1)) {
+						res.add(new long[] { e.to, j1, i, ev });
+					}
+				}
+			}
+			i++;
+		}
+		return res;
 	}
 
 	private int checkExists(final Graph g) {
-		final int d = this.cands.length;
-		final Map<Long, List<PNode>> byState = new HashMap<>();
-		final Set<String> seen = new HashSet<>();
+		this.body = new Acceptor(this.matrix);
+		this.spec = new Acceptor(specLiveness());
+		this.K = this.body.nodes();
+		final int n = n();
+		final Map<List<Long>, List<PNode>> byState = new HashMap<>();
+		final Set<List<Object>> seen = new HashSet<>();
 		final ArrayDeque<PNode> queue = new ArrayDeque<>();
-		for (final long s0 : g.inits) {
-			final BitSet w = new BitSet(d);
-			for (int t = 0; t < d; t++) {
-				if (initHolds(this.body, g.states.get(s0), t)) {
-					w.set(t);
+		for (final long s0 : this.fromReachable ? g.order : g.inits) {
+			final TLCState st = g.states.get(s0);
+			if (this.start != null) {
+				final Object v = this.tool.eval(this.start.expr, this.start.con, st);
+				if (!(v instanceof tlc2.value.IBoolValue) || !((tlc2.value.IBoolValue) v).getVal()) {
+					continue;
 				}
 			}
-			final PNode n = new PNode(s0, w, null, null);
-			if (w.isEmpty()) {
-				return printLasso(g, path(n), null, -1);
+			final BitSet w = new BitSet(n);
+			for (int t = 0; t < this.cands.length; t++) {
+				for (final int k : this.body.initNodes()) {
+					if (stateOk(this.body, k, st, t)) {
+						w.set(t * this.K + k);
+					}
+				}
 			}
-			if (seen.add(s0 + ":" + w)) {
-				queue.add(n);
-				byState.computeIfAbsent(s0, k -> new ArrayList<>()).add(n);
+			for (final int j : this.spec.initNodes()) {
+				if (this.spec.stateOk(this.tool, j, st)
+						&& enqueue(new PNode(s0, j, w, null, null), seen, queue, byState)) {
+					return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
+				}
 			}
 		}
 		while (!queue.isEmpty()) {
-			final PNode n = queue.poll();
-			for (final Edge e : g.succ.get(n.state)) {
-				final BitSet w1 = post(n.w, letter(g, n.state, e.to));
-				final PNode n1 = new PNode(e.to, w1, n, e.action);
-				if (w1.isEmpty()) {
-					return printLasso(g, path(n1), null, -1);
-				}
-				if (seen.add(e.to + ":" + w1)) {
-					queue.add(n1);
-					byState.computeIfAbsent(e.to, k -> new ArrayList<>()).add(n1);
+			final PNode pn = queue.poll();
+			for (final long[] st : specSteps(g, pn.state, pn.j)) {
+				final Edge e = g.succ.get(pn.state).get((int) st[2]);
+				final PNode pn1 = new PNode(st[0], (int) st[1], post(pn.w, letter(g, pn.state, st[0])), pn, e.action);
+				if (enqueue(pn1, seen, queue, byState)) {
+					return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
 				}
 			}
 		}
-		if (this.body.live.isEmpty()) {
+		if (this.body.width() == 0) {
 			return EC.NO_ERROR;
 		}
-		// Liveness: closed walks from every state reached by the subset construction.
-		for (final Map.Entry<Long, List<PNode>> entry : byState.entrySet()) {
-			final long s = entry.getKey();
-			final Set<CycleKey> visited = new HashSet<>();
+		for (final Map.Entry<List<Long>, List<PNode>> entry : byState.entrySet()) {
+			final long s = entry.getKey().get(0);
+			final int j = entry.getKey().get(1).intValue();
+			final Set<List<Object>> visited = new HashSet<>();
 			final ArrayDeque<CNode> cq = new ArrayDeque<>();
-			for (final Edge e : g.succ.get(s)) {
-				final CNode c = new CNode(e.to, letter(g, s, e.to),
-						specEvents(g.states.get(s), e.to == s ? g.states.get(s).copy() : g.states.get(e.to)), null,
-						e.action);
-				if (visited.add(new CycleKey(c))) {
+			for (final long[] st : specSteps(g, s, j)) {
+				final CNode c = new CNode(st[0], (int) st[1], letter(g, s, st[0]), st[3], null,
+						g.succ.get(s).get((int) st[2]).action);
+				if (visited.add(c.key())) {
 					cq.add(c);
 				}
 			}
 			while (!cq.isEmpty()) {
 				final CNode c = cq.poll();
-				if (c.state == s && specAccepts(c.spec)) {
+				if (c.state == s && c.j == j && this.spec.accepts(c.ev, 0)) {
 					for (final PNode pn : entry.getValue()) {
 						if (!cycleAccepts(pn.w, c.p)) {
-							final List<PNode> prefix = path(pn);
-							return printLasso(g, prefix, cycle(c), prefix.size());
+							return printExists(g, path(pn), cycle(c), 0);
 						}
 					}
 				}
-				for (final Edge e : g.succ.get(c.state)) {
-					final TLCState from = g.states.get(c.state);
-					final CNode c1 = new CNode(e.to, compose(c.p, letter(g, c.state, e.to)),
-							c.spec | specEvents(from, e.to == c.state ? from.copy() : g.states.get(e.to)), c,
-							e.action);
-					if (visited.add(new CycleKey(c1))) {
+				for (final long[] st : specSteps(g, c.state, c.j)) {
+					final CNode c1 = new CNode(st[0], (int) st[1], compose(c.p, letter(g, c.state, st[0])),
+							c.ev | st[3], c, g.succ.get(c.state).get((int) st[2]).action);
+					if (visited.add(c1.key())) {
 						cq.add(c1);
 					}
 				}
@@ -1120,275 +1056,176 @@ public final class TemporalQuantifierChecker {
 		return EC.NO_ERROR;
 	}
 
-	private static final class CycleKey {
-		final long state;
-		final Profile p;
-		final long spec;
-
-		CycleKey(final CNode c) {
-			this.state = c.state;
-			this.p = c.p;
-			this.spec = c.spec;
-		}
-
-		@Override
-		public boolean equals(final Object o) {
-			if (!(o instanceof CycleKey)) {
-				return false;
+	/** @return true iff pn has no witness and a fair continuation, and the violation has been printed. */
+	private boolean enqueue(final PNode pn, final Set<List<Object>> seen, final ArrayDeque<PNode> queue,
+			final Map<List<Long>, List<PNode>> byState) {
+		if (pn.w.isEmpty()) {
+			final List<PEdge> lasso = specLasso(this.graph, pn.state, pn.j);
+			if (lasso == null) {
+				return false; // no behavior of the spec extends this prefix
 			}
-			final CycleKey k = (CycleKey) o;
-			return k.state == this.state && k.spec == this.spec && k.p.equals(this.p);
+			final List<CNode> cont = new ArrayList<>();
+			CNode prev = null;
+			for (final PEdge e : lasso) {
+				prev = new CNode(e.to.get(0), e.to.get(1).intValue(), null, 0, prev, e.action);
+				cont.add(prev);
+			}
+			printExists(this.graph, path(pn), cont, this.cycleStart);
+			return true;
 		}
-
-		@Override
-		public int hashCode() {
-			return Long.hashCode(this.state) * 31 + Long.hashCode(this.spec) * 17 + this.p.hashCode();
+		if (seen.add(Arrays.asList(pn.state, pn.j, pn.w))) {
+			queue.add(pn);
+			byState.computeIfAbsent(Arrays.asList(pn.state, (long) pn.j), x -> new ArrayList<>()).add(pn);
 		}
+		return false;
 	}
 
-	private static List<PNode> path(PNode n) {
+	/** An accepting lasso of the spec's product with its liveness tableau from (s, j), or null. */
+	private List<PEdge> specLasso(final Graph g, final long s, final int j) {
+		final List<PEdge> edges = new ArrayList<>();
+		final Map<List<Long>, List<PEdge>> out = new HashMap<>();
+		final ArrayDeque<List<Long>> q = new ArrayDeque<>();
+		final Set<List<Long>> seen = new HashSet<>();
+		final List<Long> start = Arrays.asList(s, (long) j);
+		q.add(start);
+		seen.add(start);
+		while (!q.isEmpty()) {
+			final List<Long> u = q.poll();
+			final List<PEdge> outs = new ArrayList<>();
+			for (final long[] st : specSteps(g, u.get(0), u.get(1).intValue())) {
+				final List<Long> v = Arrays.asList(st[0], st[1]);
+				final PEdge e = new PEdge(u, v, g.succ.get(u.get(0)).get((int) st[2]).action, st[3]);
+				outs.add(e);
+				edges.add(e);
+				if (seen.add(v)) {
+					q.add(v);
+				}
+			}
+			out.put(u, outs);
+		}
+		return lasso(Collections.singleton(start), out, edges, this.spec.constraints(0));
+	}
+
+	private static List<PNode> path(PNode pn) {
 		final List<PNode> res = new ArrayList<>();
-		for (; n != null; n = n.parent) {
-			res.add(0, n);
+		for (; pn != null; pn = pn.parent) {
+			res.add(0, pn);
 		}
 		return res;
 	}
 
-	private static List<CNode> cycle(CNode n) {
+	private static List<CNode> cycle(CNode c) {
 		final List<CNode> res = new ArrayList<>();
-		for (; n != null; n = n.parent) {
-			res.add(0, n);
+		for (; c != null; c = c.parent) {
+			res.add(0, c);
 		}
 		return res;
 	}
 
 	// ---------------------------------------------------------------------
-	// \AA: search the product of the state graph and the hidden values.
-
-	private static final class Prod {
-		final long state;
-		final int t;
-
-		Prod(final long state, final int t) {
-			this.state = state;
-			this.t = t;
-		}
-
-		@Override
-		public boolean equals(final Object o) {
-			return o instanceof Prod && ((Prod) o).state == this.state && ((Prod) o).t == this.t;
-		}
-
-		@Override
-		public int hashCode() {
-			return Long.hashCode(this.state) * 31 + this.t;
-		}
-	}
+	// Accepting lassos in a finite graph (\AA, and continuations for \EE).
 
 	private static final class PEdge {
-		final Prod from;
-		final Prod to;
+		final List<Long> from;
+		final List<Long> to;
 		final Action action;
-		final boolean violatesB;
-		final long events; // A's conditions, then B's
-		final long spec;
+		final long events;
 
-		PEdge(final Prod from, final Prod to, final Action action, final boolean violatesB, final long events,
-				final long spec) {
+		PEdge(final List<Long> from, final List<Long> to, final Action action, final long events) {
 			this.from = from;
 			this.to = to;
 			this.action = action;
-			this.violatesB = violatesB;
 			this.events = events;
-			this.spec = spec;
 		}
 	}
 
-	private final Map<Prod, List<PEdge>> pSucc = new HashMap<>();
-	private final Map<Prod, PEdge> pParent = new HashMap<>();
-	private final List<Prod> pInits = new ArrayList<>();
-
-	private int checkForAll(final Graph g) {
-		final int d = this.cands.length;
-		final ArrayDeque<Prod> queue = new ArrayDeque<>();
-		final List<Prod> bad = new ArrayList<>();
-		final List<Prod> badInits = new ArrayList<>();
-		for (final long s0 : g.inits) {
-			for (int t = 0; t < d; t++) {
-				if (initHolds(this.assumption, g.states.get(s0), t)) {
-					final Prod p = new Prod(s0, t);
-					if (this.pParent.containsKey(p) || this.pInits.contains(p)) {
-						continue;
-					}
-					this.pInits.add(p);
-					queue.add(p);
-					if (!initHolds(this.body, g.states.get(s0), t)) {
-						badInits.add(p);
-					}
-				}
-			}
-		}
-		final Set<Prod> seen = new HashSet<>(this.pInits);
-		final int na = this.assumption.live.size();
-		while (!queue.isEmpty()) {
-			final Prod p = queue.poll();
-			final TLCState s = g.states.get(p.state);
-			final List<PEdge> out = new ArrayList<>();
-			for (final Edge e : g.succ.get(p.state)) {
-				final TLCState s1 = e.to == p.state ? s.copy() : g.states.get(e.to);
-				final long spec = this.specFairness.isEmpty() ? 0 : specEvents(s, s1);
-				for (int t1 = 0; t1 < d; t1++) {
-					if (!stepHolds(this.assumption, s, p.t, s1, t1)) {
-						continue;
-					}
-					final boolean violates = !stepHolds(this.body, s, p.t, s1, t1);
-					final long ev = events(this.assumption.live, 0, s, p.t, s1, t1)
-							| events(this.body.live, na, s, p.t, s1, t1);
-					final Prod p1 = new Prod(e.to, t1);
-					final PEdge pe = new PEdge(p, p1, e.action, violates, ev, spec);
-					out.add(pe);
-					if (seen.add(p1)) {
-						this.pParent.put(p1, pe);
-						queue.add(p1);
-					}
-					if (violates) {
-						bad.add(p1);
-						this.violationEdge.put(p1, pe);
-					}
-				}
-			}
-			this.pSucc.put(p, out);
-		}
-		// Safety violations of B that some fair behavior satisfying A extends.
-		for (final Prod p : badInits) {
-			final List<PEdge> lasso = fairLasso(Collections.singleton(p), -1);
-			if (lasso != null) {
-				return printProduct(g, p, null, lasso);
-			}
-		}
-		for (final Prod p : bad) {
-			final List<PEdge> lasso = fairLasso(Collections.singleton(p), -1);
-			if (lasso != null) {
-				return printProduct(g, null, this.violationEdge.get(p), lasso);
-			}
-		}
-		// Liveness violations: a fair cycle satisfying A's liveness and violating one of B's conditions.
-		for (int j = 0; j < this.body.live.size(); j++) {
-			final List<PEdge> lasso = fairLasso(new HashSet<>(this.pInits), na + j);
-			if (lasso != null) {
-				return printProduct(g, null, null, lasso);
-			}
-		}
-		return EC.NO_ERROR;
-	}
-
-	private final Map<Prod, PEdge> violationEdge = new HashMap<>();
+	private int cycleStart;
 
 	/**
-	 * @param negated index of a condition of B that the cycle has to violate, or -1.
-	 * @return a path from one of the starts followed by a cycle (as edges, the
-	 *         cycle starting at the first edge whose from is the path's end) that
-	 *         satisfies the spec's fairness and A's liveness, or null.
+	 * @return a path from the starts followed by a cycle (from index cycleStart
+	 *         on) satisfying the constraints (see Acceptor#constraints), or null.
 	 */
-	private List<PEdge> fairLasso(final Set<Prod> starts, final int negated) {
-		// Nodes reachable from the starts.
-		final Set<Prod> reach = new HashSet<>(starts);
-		final ArrayDeque<Prod> q = new ArrayDeque<>(starts);
+	private List<PEdge> lasso(final Set<List<Long>> starts, final Map<List<Long>, List<PEdge>> out,
+			final List<PEdge> edges, final List<long[]> constraints) {
+		final List<PEdge> allowed = new ArrayList<>();
+		for (final PEdge e : edges) {
+			boolean ok = true;
+			for (final long[] c : constraints) {
+				if (c.length == 2 && c[0] == -1 && (e.events & c[1]) != 0) {
+					ok = false;
+				}
+			}
+			if (ok) {
+				allowed.add(e);
+			}
+		}
+		final List<PEdge> scc = findScc(allowed, constraints);
+		if (scc == null) {
+			return null;
+		}
+		final Set<List<Long>> sccNodes = new HashSet<>();
+		for (final PEdge e : scc) {
+			sccNodes.add(e.from);
+		}
+		final Map<List<Long>, PEdge> parent = new HashMap<>();
+		final ArrayDeque<List<Long>> q = new ArrayDeque<>(starts);
+		final Set<List<Long>> seen = new HashSet<>(starts);
+		List<Long> entry = null;
 		while (!q.isEmpty()) {
-			for (final PEdge e : this.pSucc.getOrDefault(q.poll(), Collections.<PEdge>emptyList())) {
-				if (reach.add(e.to)) {
+			final List<Long> p = q.poll();
+			if (sccNodes.contains(p)) {
+				entry = p;
+				break;
+			}
+			for (final PEdge e : out.getOrDefault(p, Collections.emptyList())) {
+				if (seen.add(e.to)) {
+					parent.put(e.to, e);
 					q.add(e.to);
 				}
 			}
 		}
-		final List<PEdge> edges = new ArrayList<>();
-		for (final Prod p : reach) {
-			for (final PEdge e : this.pSucc.getOrDefault(p, Collections.<PEdge>emptyList())) {
-				if (allowed(e, negated)) {
-					edges.add(e);
+		if (entry == null) {
+			return null;
+		}
+		final List<PEdge> res = new ArrayList<>();
+		for (List<Long> p = entry; parent.containsKey(p); p = parent.get(p).from) {
+			res.add(0, parent.get(p));
+		}
+		this.cycleStart = res.size();
+		final List<PEdge> required = new ArrayList<>();
+		for (final long[] c : constraints) {
+			final long mask = c.length == 1 ? c[0] : c.length == 3 ? c[1] : 0;
+			if (mask == 0) {
+				continue;
+			}
+			for (final PEdge e : scc) {
+				if ((e.events & mask) != 0) {
+					required.add(e);
+					break;
 				}
 			}
 		}
-		final List<PEdge> scc = findScc(edges, negated);
-		if (scc == null) {
-			return null;
-		}
-		return lasso(starts, scc, negated);
-	}
-
-	/** Co-Büchi restrictions: edges a cycle may use. */
-	private boolean allowed(final PEdge e, final int negated) {
-		final int na = this.assumption.live.size();
-		for (int j = 0; j < na; j++) {
-			if (this.assumption.live.get(j).kind == EA && (e.events & (1L << (2 * j + 1))) != 0) {
-				return false;
+		if (required.isEmpty()) {
+			for (final PEdge e : scc) {
+				if (e.from.equals(entry)) {
+					required.add(e);
+					break;
+				}
 			}
 		}
-		if (negated >= 0) {
-			final int bit = 2 * negated;
-			final boolean good = (e.events & (1L << bit)) != 0;
-			switch (this.body.live.get(negated - na).kind) {
-			case WF: // <>[](ENABLED /\ ~<<C>>_v)
-			case AE: // <>[]~X
-			case SF: // ... /\ <>[]~<<C>>_v
-				return !good;
-			default:
-				return true;
-			}
+		List<Long> cur = entry;
+		for (final PEdge e : required) {
+			res.addAll(within(scc, cur, e.from));
+			res.add(e);
+			cur = e.to;
 		}
-		return true;
-	}
-
-	/** Büchi conditions: each mask must occur on some edge of the cycle (events or spec bits). */
-	private List<long[]> buchi(final int negated) {
-		final List<long[]> res = new ArrayList<>(); // {isSpec ? 1 : 0, mask}
-		final int na = this.assumption.live.size();
-		for (int j = 0; j < na; j++) {
-			final int kind = this.assumption.live.get(j).kind;
-			if (kind == WF || kind == AE) {
-				res.add(new long[] { 0, 1L << (2 * j) });
-			}
-		}
-		for (int i = 0; i < this.specFairness.size(); i++) {
-			if (this.specFairness.get(i).kind == WF) {
-				res.add(new long[] { 1, (1L << (3 * i)) | (1L << (3 * i + 2)) });
-			}
-		}
-		if (negated >= 0) {
-			final int kind = this.body.live.get(negated - na).kind;
-			if (kind == SF) { // []<>ENABLED
-				res.add(new long[] { 0, 1L << (2 * negated + 1) });
-			} else if (kind == EA) { // []<>~X
-				res.add(new long[] { 0, 1L << (2 * negated + 1) });
-			}
-		}
+		res.addAll(within(scc, cur, entry));
 		return res;
 	}
 
-	/** Streett conditions {isSpec, took mask, enabled mask}: took infinitely often or enabled finitely often. */
-	private List<long[]> streett() {
-		final List<long[]> res = new ArrayList<>();
-		for (int j = 0; j < this.assumption.live.size(); j++) {
-			if (this.assumption.live.get(j).kind == SF) {
-				res.add(new long[] { 0, 1L << (2 * j), 1L << (2 * j + 1) });
-			}
-		}
-		for (int i = 0; i < this.specFairness.size(); i++) {
-			if (this.specFairness.get(i).kind == SF) {
-				res.add(new long[] { 1, 1L << (3 * i), 1L << (3 * i + 1) });
-			}
-		}
-		return res;
-	}
-
-	private static boolean has(final PEdge e, final long[] cond, final int maskIdx) {
-		return ((cond[0] == 1 ? e.spec : e.events) & cond[maskIdx]) != 0;
-	}
-
-	/** @return the edges of a strongly connected subgraph satisfying all conditions, or null. */
-	private List<PEdge> findScc(final List<PEdge> edges, final int negated) {
+	private List<PEdge> findScc(final List<PEdge> edges, final List<long[]> constraints) {
 		for (final List<PEdge> scc : sccs(edges)) {
-			final List<PEdge> res = checkScc(scc, negated);
+			final List<PEdge> res = checkScc(scc, constraints);
 			if (res != null) {
 				return res;
 			}
@@ -1396,70 +1233,73 @@ public final class TemporalQuantifierChecker {
 		return null;
 	}
 
-	private List<PEdge> checkScc(final List<PEdge> scc, final int negated) {
-		for (final long[] b : buchi(negated)) {
-			boolean found = false;
-			for (final PEdge e : scc) {
-				found |= has(e, b, 1);
-			}
-			if (!found) {
-				return null;
+	private List<PEdge> checkScc(final List<PEdge> scc, final List<long[]> constraints) {
+		for (final long[] c : constraints) {
+			if (c.length == 1) {
+				boolean found = false;
+				for (final PEdge e : scc) {
+					found |= (e.events & c[0]) != 0;
+				}
+				if (!found) {
+					return null;
+				}
 			}
 		}
-		for (final long[] st : streett()) {
-			boolean took = false, en = false;
-			for (final PEdge e : scc) {
-				took |= has(e, st, 1);
-				en |= has(e, st, 2);
-			}
-			if (!took && en) {
-				// Enabled infinitely often but never taken: drop the enabled states.
-				final List<PEdge> rest = new ArrayList<>();
+		for (final long[] c : constraints) {
+			if (c.length == 3) {
+				boolean good = false, bad = false;
 				for (final PEdge e : scc) {
-					if (!has(e, st, 2)) {
-						rest.add(e);
-					}
+					good |= (e.events & c[1]) != 0;
+					bad |= (e.events & c[2]) != 0;
 				}
-				return findScc(rest, negated);
+				if (!good && bad) {
+					// Q never, ~P infinitely often: drop the steps violating P and retry.
+					final List<PEdge> rest = new ArrayList<>();
+					for (final PEdge e : scc) {
+						if ((e.events & c[2]) == 0) {
+							rest.add(e);
+						}
+					}
+					return findScc(rest, constraints);
+				}
 			}
 		}
 		return scc;
 	}
 
-	/** Tarjan's algorithm; returns the edge sets of the nontrivial SCCs. */
+	/** Tarjan's algorithm; the edge sets of the nontrivial SCCs. */
 	private static List<List<PEdge>> sccs(final List<PEdge> edges) {
-		final Map<Prod, List<PEdge>> out = new HashMap<>();
+		final Map<List<Long>, List<PEdge>> out = new HashMap<>();
 		for (final PEdge e : edges) {
 			out.computeIfAbsent(e.from, k -> new ArrayList<>()).add(e);
 			out.computeIfAbsent(e.to, k -> new ArrayList<>());
 		}
-		final Map<Prod, Integer> index = new HashMap<>(), low = new HashMap<>();
-		final ArrayDeque<Prod> stack = new ArrayDeque<>();
-		final Set<Prod> onStack = new HashSet<>();
-		final Map<Prod, Integer> comp = new HashMap<>();
-		int[] counter = { 0 }, compCount = { 0 };
-		for (final Prod root : out.keySet()) {
+		final Map<List<Long>, Integer> index = new HashMap<>(), low = new HashMap<>(), comp = new HashMap<>();
+		final ArrayDeque<List<Long>> stack = new ArrayDeque<>();
+		final Set<List<Long>> onStack = new HashSet<>();
+		int counter = 0, compCount = 0;
+		for (final List<Long> root : out.keySet()) {
 			if (index.containsKey(root)) {
 				continue;
 			}
-			// Iterative DFS: frames of (node, next edge index).
 			final ArrayDeque<Object[]> frames = new ArrayDeque<>();
 			frames.push(new Object[] { root, 0 });
-			index.put(root, counter[0]);
-			low.put(root, counter[0]++);
+			index.put(root, counter);
+			low.put(root, counter++);
 			stack.push(root);
 			onStack.add(root);
 			while (!frames.isEmpty()) {
 				final Object[] fr = frames.peek();
-				final Prod v = (Prod) fr[0];
+				@SuppressWarnings("unchecked")
+				final List<Long> v = (List<Long>) fr[0];
 				final int i = (Integer) fr[1];
 				final List<PEdge> vs = out.get(v);
 				if (i < vs.size()) {
 					fr[1] = i + 1;
-					final Prod w = vs.get(i).to;
+					final List<Long> w = vs.get(i).to;
 					if (!index.containsKey(w)) {
-						index.put(w, counter[0]);
-						low.put(w, counter[0]++);
+						index.put(w, counter);
+						low.put(w, counter++);
 						stack.push(w);
 						onStack.add(w);
 						frames.push(new Object[] { w, 0 });
@@ -1469,17 +1309,18 @@ public final class TemporalQuantifierChecker {
 				} else {
 					frames.pop();
 					if (!frames.isEmpty()) {
-						final Prod u = (Prod) frames.peek()[0];
+						@SuppressWarnings("unchecked")
+						final List<Long> u = (List<Long>) frames.peek()[0];
 						low.put(u, Math.min(low.get(u), low.get(v)));
 					}
 					if (low.get(v).equals(index.get(v))) {
-						Prod w;
+						List<Long> w;
 						do {
 							w = stack.pop();
 							onStack.remove(w);
-							comp.put(w, compCount[0]);
+							comp.put(w, compCount);
 						} while (!w.equals(v));
-						compCount[0]++;
+						compCount++;
 					}
 				}
 			}
@@ -1493,87 +1334,17 @@ public final class TemporalQuantifierChecker {
 		return new ArrayList<>(byComp.values());
 	}
 
-	/** A path from the starts to the SCC, then a cycle through edges witnessing every Büchi and Streett condition. */
-	private List<PEdge> lasso(final Set<Prod> starts, final List<PEdge> scc, final int negated) {
-		final Set<Prod> sccNodes = new HashSet<>();
-		for (final PEdge e : scc) {
-			sccNodes.add(e.from);
-		}
-		// Shortest path in the product from the starts to the SCC.
-		final Map<Prod, PEdge> parent = new HashMap<>();
-		final ArrayDeque<Prod> q = new ArrayDeque<>(starts);
-		final Set<Prod> seen = new HashSet<>(starts);
-		Prod entry = null;
-		while (!q.isEmpty()) {
-			final Prod p = q.poll();
-			if (sccNodes.contains(p)) {
-				entry = p;
-				break;
-			}
-			for (final PEdge e : this.pSucc.getOrDefault(p, Collections.<PEdge>emptyList())) {
-				if (seen.add(e.to)) {
-					parent.put(e.to, e);
-					q.add(e.to);
-				}
-			}
-		}
-		final List<PEdge> res = new ArrayList<>();
-		for (Prod p = entry; parent.containsKey(p); p = parent.get(p).from) {
-			res.add(0, parent.get(p));
-		}
-		this.cycleStart = res.size();
-		final List<PEdge> required = new ArrayList<>();
-		for (final long[] b : buchi(negated)) {
-			for (final PEdge e : scc) {
-				if (has(e, b, 1)) {
-					required.add(e);
-					break;
-				}
-			}
-		}
-		for (final long[] st : streett()) {
-			for (final PEdge e : scc) {
-				if (has(e, st, 1)) {
-					required.add(e);
-					break;
-				}
-			}
-		}
-		if (required.isEmpty()) {
-			required.add(firstFrom(scc, entry));
-		}
-		Prod cur = entry;
-		for (final PEdge e : required) {
-			res.addAll(within(scc, cur, e.from));
-			res.add(e);
-			cur = e.to;
-		}
-		res.addAll(within(scc, cur, entry));
-		return res;
-	}
-
-	private int cycleStart;
-
-	private static PEdge firstFrom(final List<PEdge> scc, final Prod p) {
-		for (final PEdge e : scc) {
-			if (e.from.equals(p)) {
-				return e;
-			}
-		}
-		throw new IllegalStateException();
-	}
-
-	private static List<PEdge> within(final List<PEdge> scc, final Prod from, final Prod to) {
+	private static List<PEdge> within(final List<PEdge> scc, final List<Long> from, final List<Long> to) {
 		final List<PEdge> res = new ArrayList<>();
 		if (from.equals(to)) {
 			return res;
 		}
-		final Map<Prod, PEdge> parent = new HashMap<>();
-		final ArrayDeque<Prod> q = new ArrayDeque<>();
+		final Map<List<Long>, PEdge> parent = new HashMap<>();
+		final ArrayDeque<List<Long>> q = new ArrayDeque<>();
 		q.add(from);
 		parent.put(from, null);
 		while (!q.isEmpty() && !parent.containsKey(to)) {
-			final Prod p = q.poll();
+			final List<Long> p = q.poll();
 			for (final PEdge e : scc) {
 				if (e.from.equals(p) && !parent.containsKey(e.to)) {
 					parent.put(e.to, e);
@@ -1581,64 +1352,80 @@ public final class TemporalQuantifierChecker {
 				}
 			}
 		}
-		for (Prod p = to; parent.get(p) != null; p = parent.get(p).from) {
+		for (List<Long> p = to; parent.get(p) != null; p = parent.get(p).from) {
 			res.add(0, parent.get(p));
 		}
 		return res;
 	}
 
 	// ---------------------------------------------------------------------
-	// Counterexamples.
+	// \AA: the product of the state graph, the hidden values and the tableau of SpecLiveness /\ ~M.
 
-	private void printHeader() {
-		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, this.name);
-		MP.printError(EC.TLC_COUNTER_EXAMPLE);
+	private int checkForAll(final Graph g) {
+		final Acceptor acc = new Acceptor(QuantifiedFormula.and(specLiveness(), QuantifiedFormula.not(this.matrix)));
+		final Set<List<Long>> starts = new LinkedHashSet<>();
+		for (final long s0 : g.inits) {
+			for (int t = 0; t < this.cands.length; t++) {
+				for (final int k : acc.initNodes()) {
+					if (stateOk(acc, k, g.states.get(s0), t)) {
+						starts.add(Arrays.asList(s0, (long) t, (long) k));
+					}
+				}
+			}
+		}
+		final Map<List<Long>, List<PEdge>> out = new HashMap<>();
+		final List<PEdge> edges = new ArrayList<>();
+		final ArrayDeque<List<Long>> q = new ArrayDeque<>(starts);
+		final Set<List<Long>> seen = new HashSet<>(starts);
+		while (!q.isEmpty()) {
+			final List<Long> u = q.poll();
+			final long s = u.get(0);
+			final int t = u.get(1).intValue(), k = u.get(2).intValue();
+			final TLCState st = g.states.get(s);
+			final List<PEdge> outs = new ArrayList<>();
+			for (final Edge e : g.succ.get(s)) {
+				final TLCState st1 = e.to == s ? st.copy() : g.states.get(e.to);
+				for (int t1 = 0; t1 < this.cands.length; t1++) {
+					if (!stepOk(acc, k, st, t, st1, t1)) {
+						continue;
+					}
+					final long ev = events(acc, k, st, t, st1, t1);
+					for (final int k1 : acc.next(k)) {
+						if (!stateOk(acc, k1, st1, t1)) {
+							continue;
+						}
+						final List<Long> v = Arrays.asList(e.to, (long) t1, (long) k1);
+						final PEdge pe = new PEdge(u, v, e.action, ev);
+						outs.add(pe);
+						edges.add(pe);
+						if (seen.add(v)) {
+							q.add(v);
+						}
+					}
+				}
+			}
+			out.put(u, outs);
+		}
+		final List<PEdge> lasso = lasso(starts, out, edges, acc.constraints(0));
+		if (lasso == null) {
+			return EC.NO_ERROR;
+		}
+		final long first = lasso.isEmpty() ? starts.iterator().next().get(0) : lasso.get(0).from.get(0);
+		return printLasso(g, first, lasso.stream().map(e -> e.to.get(0)).collect(Collectors.toList()),
+				lasso.stream().map(e -> e.action).collect(Collectors.toList()), this.cycleStart);
 	}
 
+	// ---------------------------------------------------------------------
+	// Counterexamples.
+
+	private Graph graph;
+
 	private TLCState printState(final TLCState s, final Action a, final TLCState prev, final int num) {
-		final TLCStateInfo info = a == null && prev == null ? new TLCStateInfo(s)
-				: a == null ? new TLCStateInfo(s, Action.UNKNOWN) : new TLCStateInfo(s, a);
+		final TLCStateInfo info = prev == null ? new TLCStateInfo(s)
+				: new TLCStateInfo(s, a == null ? Action.UNKNOWN : a);
 		info.stateNumber = num;
 		StatePrinter.printInvariantViolationStateTraceState(info, prev, num);
 		return s;
-	}
-
-	/** Prints the prefix and, if not null, the cycle back to state number backTo. */
-	private int printLasso(final Graph g, final List<PNode> prefix, final List<CNode> cycle, final int backTo) {
-		printHeader();
-		TLCState prev = null;
-		int num = 0;
-		for (final PNode n : prefix) {
-			final TLCState s = g.states.get(n.state);
-			if (prev != null && n.action == null && s == prev) {
-				continue; // stuttering
-			}
-			prev = printState(s, n.action, prev, ++num);
-		}
-		if (cycle != null) {
-			printCycle(g, cycle.stream().map(c -> new long[] { c.state }).collect(Collectors.toList()),
-					cycle.stream().map(c -> c.action).collect(Collectors.toList()), prev, num, num);
-		}
-		return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
-	}
-
-	private void printCycle(final Graph g, final List<long[]> states, final List<Action> actions, TLCState prev,
-			int num, final int backTo) {
-		final int start = num;
-		for (int i = 0; i < states.size() - 1; i++) {
-			final TLCState s = g.states.get(states.get(i)[0]);
-			if (s == prev) {
-				continue;
-			}
-			prev = printState(s, actions.get(i), prev, ++num);
-		}
-		if (num == start) {
-			StatePrinter.printStutteringState(num);
-		} else {
-			final TLCState back = g.states.get(states.get(states.size() - 1)[0]);
-			final Action a = actions.get(actions.size() - 1);
-			StatePrinter.printBackToState(backInfo(back, a), backTo);
-		}
 	}
 
 	/** The step back to an earlier state, labeled by its action even if that state is initial. */
@@ -1649,65 +1436,120 @@ public final class TemporalQuantifierChecker {
 		return info;
 	}
 
-	private int printProduct(final Graph g, final Prod badInit, final PEdge violEdge, final List<PEdge> lasso) {
-		printHeader();
-		final List<PEdge> all = new ArrayList<>();
-		if (violEdge != null) {
-			for (Prod p = violEdge.from; this.pParent.containsKey(p); p = this.pParent.get(p).from) {
-				all.add(0, this.pParent.get(p));
-			}
-			all.add(violEdge);
-		}
-		final int cycleFrom = all.size() + this.cycleStart;
-		all.addAll(lasso);
-		final Prod first = !all.isEmpty() ? all.get(0).from : badInit;
-		TLCState prev = printState(g.states.get(first.state), null, null, 1);
-		int num = 1;
-		int back = 1;
-		for (int i = 0; i < all.size(); i++) {
+	/**
+	 * Prints the behavior that starts in state first and takes steps to states[i]
+	 * by actions[i]; the steps from cycleFrom on repeat forever.
+	 */
+	private int printLasso(final Graph g, final long first, final List<Long> states, final List<Action> actions,
+			final int cycleFrom) {
+		MP.printError(EC.TLC_TEMPORAL_PROPERTY_VIOLATED, this.name);
+		MP.printError(EC.TLC_COUNTER_EXAMPLE);
+		TLCState prev = printState(g.states.get(first), null, null, 1);
+		int num = 1, back = 1;
+		for (int i = 0; i < states.size(); i++) {
 			if (i == cycleFrom) {
 				back = num;
 			}
-			if (i == all.size() - 1 && i >= cycleFrom) {
-				break; // returns to the start of the cycle
+			if (i == states.size() - 1 && i >= cycleFrom) {
+				break; // the step back to the start of the cycle
 			}
-			final PEdge e = all.get(i);
-			final TLCState s = g.states.get(e.to.state);
+			final TLCState s = g.states.get(states.get(i));
 			if (s == prev) {
 				continue; // the spec stutters
 			}
-			prev = printState(s, e.action, prev, ++num);
+			prev = printState(s, actions.get(i), prev, ++num);
 		}
-		final PEdge last = all.isEmpty() ? null : all.get(all.size() - 1);
-		if (last == null || num == back) {
+		if (states.isEmpty() || num == back) {
 			StatePrinter.printStutteringState(num);
 		} else {
-			StatePrinter.printBackToState(backInfo(g.states.get(last.to.state), last.action), back);
+			StatePrinter.printBackToState(
+					backInfo(g.states.get(states.get(states.size() - 1)), actions.get(actions.size() - 1)), back);
 		}
 		return EC.TLC_TEMPORAL_PROPERTY_VIOLATED;
+	}
+
+	/** Prints the prefix followed by the steps of the cycle, of which the steps from cycleOffset on repeat. */
+	private int printExists(final Graph g, final List<PNode> prefix, final List<CNode> cycle, final int cycleOffset) {
+		final List<Long> states = new ArrayList<>();
+		final List<Action> actions = new ArrayList<>();
+		long first = prefix.get(0).state;
+		if (this.fromReachable) {
+			// The behavior reaching the state from which no witness exists.
+			final List<Edge> reach = pathTo(g, first);
+			if (!reach.isEmpty()) {
+				first = this.pathFrom;
+				for (final Edge e : reach) {
+					states.add(e.to);
+					actions.add(e.action);
+				}
+			}
+		}
+		for (int i = 1; i < prefix.size(); i++) {
+			states.add(prefix.get(i).state);
+			actions.add(prefix.get(i).action);
+		}
+		final int cycleFrom = states.size() + cycleOffset;
+		for (final CNode c : cycle) {
+			states.add(c.state);
+			actions.add(c.action);
+		}
+		return printLasso(g, first, states, actions, cycleFrom);
+	}
+
+	private long pathFrom;
+
+	/** A shortest path from an initial state to s (empty if s is initial). */
+	private List<Edge> pathTo(final Graph g, final long s) {
+		final Map<Long, Long> parent = new HashMap<>();
+		final Map<Long, Edge> via = new HashMap<>();
+		final ArrayDeque<Long> q = new ArrayDeque<>(g.inits);
+		for (final long i : g.inits) {
+			parent.put(i, null);
+		}
+		while (!q.isEmpty() && !parent.containsKey(s)) {
+			final long u = q.poll();
+			for (final Edge e : g.succ.get(u)) {
+				if (!parent.containsKey(e.to)) {
+					parent.put(e.to, u);
+					via.put(e.to, e);
+					q.add(e.to);
+				}
+			}
+		}
+		final List<Edge> res = new ArrayList<>();
+		long cur = s;
+		while (parent.get(cur) != null) {
+			res.add(0, via.get(cur));
+			cur = parent.get(cur);
+		}
+		this.pathFrom = cur;
+		return res;
 	}
 
 	// ---------------------------------------------------------------------
 
 	private int check() {
-		final Graph g = buildGraph();
+		this.graph = buildGraph();
 		if (this.exists) {
-			inferDomains(g);
+			inferDomains(this.graph);
+		} else {
+			this.domains = new ArrayList<>();
+			for (final Set<Value> s : this.closed) {
+				this.domains.add(new ArrayList<>(s));
+			}
 		}
-		this.cands = product(this.domains.stream().map(Arrays::asList).collect(Collectors.toList()))
-				.toArray(new Value[0][]);
-		if (!this.body.live.isEmpty() || !this.assumption.live.isEmpty()) {
-			collectSpecFairness();
+		this.cands = product(this.domains).toArray(new Value[0][]);
+		EnabledChoices.set(this.choices);
+		try {
+			return this.exists ? checkExists(this.graph) : checkForAll(this.graph);
+		} finally {
+			EnabledChoices.clear();
 		}
-		if (2 * (this.assumption.live.size() + this.body.live.size()) > 62 || 3 * this.specFairness.size() > 63) {
-			fail("TLC checks at most 31 liveness conditions under a temporal quantifier.");
-		}
-		return this.exists ? checkExists(g) : checkForAll(g);
 	}
 
 	/**
-	 * @return a checker for each property \EE x : F and \AA x : F of the model.
-	 *         Fails if TLC cannot check one of them.
+	 * @return a checker for each property with temporal quantifiers. Fails if TLC
+	 *         cannot check one of them.
 	 */
 	public static List<TemporalQuantifierChecker> create(final ITool tool) {
 		final List<TemporalQuantifierChecker> res = new ArrayList<>();
@@ -1733,7 +1575,7 @@ public final class TemporalQuantifierChecker {
 		return EC.NO_ERROR;
 	}
 
-	/** Warns that only breadth-first model checking checks \EE and \AA. */
+	/** Warns that only breadth-first model checking checks temporal quantifiers. */
 	public static void warnUnchecked(final ITool tool, final String mode) {
 		for (final Action property : tool.getSpecProcessor().getTemporalQuantifiers()) {
 			MP.printWarning(EC.GENERAL, String.format("%s does not check the property %s (\\EE/\\AA).", mode,
